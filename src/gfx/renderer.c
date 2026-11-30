@@ -2983,6 +2983,7 @@ static void gg_init(void) {
     for (int l = 0; l < LX_GI_GPU_LEVELS; l++) GG.fresh[l] = true;
     GG.ok = true;
     lx_gi_set_gpu(true);
+    LX_INFO("Live GI: rays traced on the GPU");
 }
 static void gg_free(void) {
     for (int k = 0; k < GGB_N; k++) buffer_destroy(&GG.buf[k]);
