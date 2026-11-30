@@ -825,6 +825,42 @@ static void test_gi(void) {
     }
     printf("  %d rays/frame in %.1f ms\n", lx_gi_last_ray_count(), ms);
     lx_gi_shutdown();
+
+    /* the same on the GPU's schedule (its work run on the CPU here): levels, light, the same colour bleeding */
+    lx_gi_set_gpu(true);
+    g.gi_rays_per_frame = 15000;   /* x4 on the GPU */
+    int jobs = 0;
+    bool cleared = false;
+    for (int f = 0; f < 8; f++) {
+        lx_gi_update(s, &g, GI_EYE);
+        const LxGiGpuWork *w = lx_gi_gpu_work();
+        jobs += w->njobs;
+        if (f == 0) cleared = w->active && w->lev[0].clear && w->lev[0].relight_count == w->lev[0].nsurf && w->lev[0].nsurf > 0;
+        if (f == 0) CHECK(w->lev[0].surf && (w->lev[0].surf[1] >> 24) == 255, "gpu: surface cache packed (%d surfaces)", w->lev[0].nsurf);
+        lx_gi_gpu_emulate();
+    }
+    CHECK(cleared, "gpu: the first frame lights every surface from a cleared volume");
+    CHECK(jobs > 100, "gpu: probes traced (%d jobs)", jobs);
+    LxVec3 eg = lx_gi_irradiance(lx_v3(0, 1.5f, -1.45f), lx_v3(0, 0, -1), true);
+    CHECK(eg.x > e.x * 0.6f && eg.x < e.x * 1.6f, "gpu schedule: same light near the wall (red %g, cpu %g)", eg.x, e.x);
+    CHECK(eg.x > eg.y * 1.3f && eg.x > eg.z * 1.3f, "gpu schedule: colour bleeding: r %g g %g b %g", eg.x, eg.y, eg.z);
+    {   /* results for a level that moved since are dropped */
+        lx_gi_update(s, &g, GI_EYE);
+        const LxGiGpuWork *w = lx_gi_gpu_work();
+        int n = w->njobs;
+        LxGiGpuJob *copy = lx_alloc(sizeof(LxGiGpuJob) * (size_t)lx_maxi(n, 1));
+        memcpy(copy, w->jobs, sizeof(LxGiGpuJob) * (size_t)n);
+        float *junk = lx_alloc(sizeof(float) * 12 * (size_t)lx_maxi(n, 1));
+        for (int k = 0; k < n * 12; k++) junk[k] = 1000.0f;
+        lx_gi_update(s, &g, lx_v3(40, 1.5f, 0));   /* far away: every level starts over */
+        lx_gi_gpu_apply(copy, junk, n);
+        LxVec3 far = lx_gi_irradiance(lx_v3(40, 1.5f, 0), lx_v3(0, 1, 0), true);
+        CHECK(n > 0 && far.x < 100.0f, "gpu: stale results are dropped (%d jobs, %g)", n, far.x);
+        lx_free(copy);
+        lx_free(junk);
+    }
+    lx_gi_shutdown();
+    lx_gi_set_gpu(false);
     lx_scene_destroy(s);
 }
 

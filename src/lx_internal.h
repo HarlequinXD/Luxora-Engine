@@ -689,6 +689,42 @@ LxVec3 lx_gi_irradiance(LxVec3 p, LxVec3 n, bool walls);
 bool lx_gi_sh_at(LxVec3 p, LxVec3 n, bool walls, float out[12]);   /* the shader's GI lookup on the CPU (tests) */
 float lx_gi_eval_l1(const float *c, LxVec3 n);   /* one channel's irradiance from L1 SH (never negative) */
 void lx_gi_set_walls(bool on);   /* tests: false = no walls between probes */
+/* Live GI on the GPU. gi.c still builds the distance fields, the surface cache's list and the probes' walls, picks
+ * which probes update and blends their results into the history; the renderer runs the rays: it lights the surface
+ * cache and traces the picked probes in compute shaders (gi_light.comp, gi_probe.comp), and hands the probes'
+ * estimates back (lx_gi_gpu_apply) once the frame that traced them has finished. */
+#define LX_GI_GPU_LEVELS 3
+#define LX_GI_GPU_JOBS 8192
+typedef struct LxGiGpuJob { uint32_t level, probe, rays, gen; float quat[4]; } LxGiGpuJob;   /* 32 bytes, as the shader reads it */
+typedef struct LxGiGpuLevel {
+    bool on;
+    float origin[3], scell, pcell, far;
+    int sres[3], pres[3], bres[3];
+    const float *sdf;          /* sres voxels: signed distance (world units) */
+    const uint8_t *bricks;     /* bres bricks: empty-space distance */
+    const float *sh;           /* pres probes x 12 */
+    const uint8_t *cls;        /* pres probes: 0 buried */
+    const uint32_t *surf;      /* nsurf x 4: voxel, albedo (rgba8), normal (oct snorm16x2), glow (rgb9e5) */
+    int nsurf;
+    uint32_t sdf_version, surf_version, sh_version, gen;
+    int relight_first, relight_count;   /* this frame's share of the surface list to light (wrapping) */
+    bool clear;                         /* the surface list changed: the light volume starts from nothing */
+} LxGiGpuLevel;
+typedef struct LxGiGpuWork {
+    bool active;
+    LxGiGpuLevel lev[LX_GI_GPU_LEVELS];
+    float lights[64][12];      /* (pos, kind), (dir, cos cone), (colour, range) */
+    int nlights;
+    float sky[12];             /* (zenith, ambient), (horizon, -), (ground, -) */
+    bool bounce;               /* the surfaces take the probes' light too (more than one bounce) */
+    int njobs;
+    const LxGiGpuJob *jobs;
+} LxGiGpuWork;
+void lx_gi_set_gpu(bool on);     /* the renderer has the compute pipelines: the rays run there */
+bool lx_gi_gpu(void);
+const LxGiGpuWork *lx_gi_gpu_work(void);   /* this frame's, after lx_gi_update */
+void lx_gi_gpu_apply(const LxGiGpuJob *jobs, const float *results, int n);   /* 12 floats per job */
+void lx_gi_gpu_emulate(void);    /* tests: run this frame's GPU work on the CPU and apply it */
 float lx_gi_dfao(LxVec3 p, LxVec3 n);   /* the shader's contact occlusion on the CPU (tests) */
 float lx_gi_last_ms(void);
 

@@ -1946,6 +1946,8 @@ static void create_swap_pipelines(void) {
 }
 
 /* ------------------------------------------------------------------ public: lifetime */
+static void gg_init(void);
+static void gg_free(void);
 bool lx_renderer_init(void) {
     if (R.ready) return true;
     LxGraphicsSettings keep = R.settings;
@@ -1962,6 +1964,7 @@ bool lx_renderer_init(void) {
     create_static_resources();
     create_swap_pipelines();
     lx_gi_init();
+    gg_init();   /* Live GI's rays on the GPU when compute is there (LUXORA_GI_CPU=1: on the CPU) */
     R.ready = true;
     return true;
 }
@@ -1993,6 +1996,7 @@ void lx_renderer_shutdown(void) {
     for (int c = 0; c < 2; c++) image_destroy(&R.gc_vis[c]);
     image_destroy(&R.gsdf);
     lm_comp_free();
+    gg_free();
     image_destroy(&R.lightmap);
     image_destroy(&R.bvol);
     for (int c = 0; c < 3; c++) image_destroy(&R.gi[c]);
@@ -2902,6 +2906,274 @@ static void gi_copy(VkCommandBuffer cmd, FrameData *fr, size_t *off, GpuImage *d
                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, 0, 1, 1);
     *off += (bytes + 15) & ~(size_t)15;
 }
+/* ------------------------------------------------------------------ Live GI on the GPU
+ * gi.c builds the levels (distance fields, bricks, surface list, probe walls) and picks the probes to update;
+ * here, each frame: the levels' data that changed goes up (concatenated level after level, one buffer each), the
+ * surface cache's share for this frame is lit (gi_light.comp), the picked probes are traced (gi_probe.comp), and
+ * their estimates come back to gi.c when this frame slot comes round again (its fence has been waited on). */
+enum { GGB_SDF, GGB_BRICKS, GGB_RAD, GGB_SH, GGB_CLS, GGB_SURF, GGB_N };
+static struct {
+    bool ok;
+    VkDescriptorSetLayout layout;
+    VkPipelineLayout pl;
+    VkPipeline light, probe;
+    GpuBuffer buf[GGB_N];                  /* device local */
+    VkDeviceSize cap[GGB_N];
+    VkDeviceSize off[LX_GI_GPU_LEVELS][GGB_N];   /* bytes */
+    int voff[LX_GI_GPU_LEVELS], poff[LX_GI_GPU_LEVELS], boff[LX_GI_GPU_LEVELS], soff[LX_GI_GPU_LEVELS], scap[LX_GI_GPU_LEVELS];
+    int shape[LX_GI_GPU_LEVELS][10];       /* what the layout was made for: sres, pres, bres, on */
+    uint32_t up_sdf[LX_GI_GPU_LEVELS], up_surf[LX_GI_GPU_LEVELS], up_sh[LX_GI_GPU_LEVELS];
+    bool fresh[LX_GI_GPU_LEVELS];          /* nothing of it on the GPU yet */
+    GpuBuffer params[FRAMES], jobs[FRAMES], results[FRAMES], staging[FRAMES];
+    VkDeviceSize staging_cap[FRAMES];
+    VkDescriptorSet set[FRAMES];
+    LxGiGpuJob *in_flight[FRAMES];
+    int in_flight_n[FRAMES];
+} GG;
+
+static void gg_write_sets(void) {
+    for (int f = 0; f < FRAMES; f++) {
+        if (!GG.set[f]) continue;
+        write_storage(GG.set[f], 0, GG.params[f].buf);
+        for (int b = 0; b < GGB_N; b++) write_storage(GG.set[f], (uint32_t)(1 + b), GG.buf[b].buf);
+        write_storage(GG.set[f], 7, GG.jobs[f].buf);
+        write_storage(GG.set[f], 8, GG.results[f].buf);
+    }
+}
+static VkPipeline gg_pipe(const uint32_t *code, size_t size) {
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = shader_module(code, size);
+    ci.stage.pName = "main";
+    ci.layout = GG.pl;
+    VkPipeline p = VK_NULL_HANDLE;
+    VkResult r = vkCreateComputePipelines(R.device, VK_NULL_HANDLE, 1, &ci, NULL, &p);
+    vkDestroyShaderModule(R.device, ci.stage.module, NULL);
+    return r == VK_SUCCESS ? p : VK_NULL_HANDLE;
+}
+static void gg_init(void) {
+    const char *cpu = getenv("LUXORA_GI_CPU");
+    GG.ok = false;
+    if (!R.queue_compute || (cpu && cpu[0] == '1')) { lx_gi_set_gpu(false); return; }
+    VkDescriptorSetLayoutBinding b[9];
+    for (uint32_t i = 0; i < 9; i++) b[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL};
+    GG.layout = set_layout(b, 9);
+    GG.pl = pipe_layout(&GG.layout, 1, 16, VK_SHADER_STAGE_COMPUTE_BIT);
+    GG.light = gg_pipe(lx_spv_gi_light_comp, sizeof lx_spv_gi_light_comp);
+    GG.probe = gg_pipe(lx_spv_gi_probe_comp, sizeof lx_spv_gi_probe_comp);
+    if (!GG.light || !GG.probe) {
+        LX_WARN("Live GI compute pipelines failed: Live GI runs on the CPU");
+        lx_gi_set_gpu(false);
+        return;
+    }
+    for (int k = 0; k < GGB_N; k++) {
+        GG.cap[k] = 256;
+        buffer_create(&GG.buf[k], GG.cap[k], VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+    }
+    for (int f = 0; f < FRAMES; f++) {
+        buffer_create(&GG.params[f], 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+        buffer_create(&GG.jobs[f], sizeof(LxGiGpuJob) * LX_GI_GPU_JOBS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+        buffer_create(&GG.results[f], sizeof(float) * 12 * LX_GI_GPU_JOBS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+        GG.set[f] = alloc_set(GG.layout);
+        GG.in_flight[f] = lx_alloc(sizeof(LxGiGpuJob) * LX_GI_GPU_JOBS);
+        GG.in_flight_n[f] = 0;
+    }
+    gg_write_sets();
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) GG.fresh[l] = true;
+    GG.ok = true;
+    lx_gi_set_gpu(true);
+}
+static void gg_free(void) {
+    for (int k = 0; k < GGB_N; k++) buffer_destroy(&GG.buf[k]);
+    for (int f = 0; f < FRAMES; f++) {
+        buffer_destroy(&GG.params[f]); buffer_destroy(&GG.jobs[f]); buffer_destroy(&GG.results[f]); buffer_destroy(&GG.staging[f]);
+        lx_free(GG.in_flight[f]);
+    }
+    if (GG.light) vkDestroyPipeline(R.device, GG.light, NULL);
+    if (GG.probe) vkDestroyPipeline(R.device, GG.probe, NULL);
+    if (GG.pl) vkDestroyPipelineLayout(R.device, GG.pl, NULL);
+    if (GG.layout) vkDestroyDescriptorSetLayout(R.device, GG.layout, NULL);
+    memset(&GG, 0, sizeof GG);
+}
+/* this slot's probes, traced when it was last used: back to gi.c */
+static void gg_collect(FrameData *fr) {
+    int f = (int)(fr - R.frames);
+    if (!GG.ok || !GG.in_flight_n[f]) return;
+    lx_gi_gpu_apply(GG.in_flight[f], GG.results[f].mapped, GG.in_flight_n[f]);
+    GG.in_flight_n[f] = 0;
+}
+/* where each level's data sits in the shared buffers: made again when a level's size changes or one outgrows its room */
+static bool gg_layout(const LxGiGpuWork *w) {
+    bool same = true;
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) {
+        const LxGiGpuLevel *L = &w->lev[l];
+        int shape[10] = {L->sres[0], L->sres[1], L->sres[2], L->pres[0], L->pres[1], L->pres[2], L->bres[0], L->bres[1], L->bres[2], L->on};
+        if (!L->on) memset(shape, 0, sizeof shape);
+        if (memcmp(shape, GG.shape[l], sizeof shape) || (L->on && L->nsurf > GG.scap[l])) same = false;
+    }
+    if (same) return true;
+    VkDeviceSize need[GGB_N] = {0};
+    int v = 0, p = 0, br = 0, sf = 0;
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) {
+        const LxGiGpuLevel *L = &w->lev[l];
+        int nv = L->on ? L->sres[0] * L->sres[1] * L->sres[2] : 0, np = L->on ? L->pres[0] * L->pres[1] * L->pres[2] : 0;
+        int nb = L->on ? L->bres[0] * L->bres[1] * L->bres[2] : 0;
+        int sc = L->on ? lx_maxi(L->nsurf + L->nsurf / 2, 4096) : 0;
+        GG.voff[l] = v; GG.poff[l] = p; GG.boff[l] = br; GG.soff[l] = sf; GG.scap[l] = sc;
+        GG.off[l][GGB_SDF] = (VkDeviceSize)v * 4; GG.off[l][GGB_RAD] = (VkDeviceSize)v * 8;
+        GG.off[l][GGB_SH] = (VkDeviceSize)p * 24; GG.off[l][GGB_CLS] = (VkDeviceSize)p;
+        GG.off[l][GGB_BRICKS] = (VkDeviceSize)br; GG.off[l][GGB_SURF] = (VkDeviceSize)sf * 16;
+        v += nv;
+        p += (np + 3) & ~3;   /* bytes per probe (cls) stay 4-aligned */
+        br += (nb + 3) & ~3;
+        sf += sc;
+        int shape[10] = {L->sres[0], L->sres[1], L->sres[2], L->pres[0], L->pres[1], L->pres[2], L->bres[0], L->bres[1], L->bres[2], L->on};
+        if (!L->on) memset(shape, 0, sizeof shape);
+        memcpy(GG.shape[l], shape, sizeof shape);
+        GG.fresh[l] = true;
+    }
+    need[GGB_SDF] = (VkDeviceSize)v * 4; need[GGB_RAD] = (VkDeviceSize)v * 8; need[GGB_SH] = (VkDeviceSize)p * 24;
+    need[GGB_CLS] = (VkDeviceSize)p; need[GGB_BRICKS] = (VkDeviceSize)br; need[GGB_SURF] = (VkDeviceSize)sf * 16;
+    bool grow = false;
+    for (int k = 0; k < GGB_N; k++) if (need[k] > GG.cap[k]) grow = true;
+    if (grow) {
+        vkDeviceWaitIdle(R.device);
+        for (int k = 0; k < GGB_N; k++) {
+            if (need[k] <= GG.cap[k]) continue;
+            buffer_destroy(&GG.buf[k]);
+            GG.cap[k] = need[k] + need[k] / 4 + 256;
+            if (!buffer_create(&GG.buf[k], GG.cap[k], VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)) return false;
+        }
+        gg_write_sets();
+    }
+    return true;
+}
+static void *gg_stage(FrameData *fr, VkDeviceSize *at, VkDeviceSize bytes) {
+    int f = (int)(fr - R.frames);
+    VkDeviceSize o = (*at + 15) & ~(VkDeviceSize)15;
+    if (o + bytes > GG.staging_cap[f]) return NULL;
+    *at = o + bytes;
+    return (uint8_t *)GG.staging[f].mapped + o;
+}
+static void gg_run(VkCommandBuffer cmd, FrameData *fr) {
+    int f = (int)(fr - R.frames);
+    const LxGiGpuWork *w = lx_gi_gpu_work();
+    if (!GG.ok || !w->active || !gg_layout(w)) return;
+    /* what changes this frame, and the staging room it needs */
+    VkDeviceSize need = 0;
+    bool up_sdf[LX_GI_GPU_LEVELS], up_surf[LX_GI_GPU_LEVELS], up_sh[LX_GI_GPU_LEVELS];
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) {
+        const LxGiGpuLevel *L = &w->lev[l];
+        up_sdf[l] = up_surf[l] = up_sh[l] = false;
+        if (!L->on) continue;
+        int nv = L->sres[0] * L->sres[1] * L->sres[2], np = L->pres[0] * L->pres[1] * L->pres[2], nb = L->bres[0] * L->bres[1] * L->bres[2];
+        up_sdf[l] = GG.fresh[l] || L->sdf_version != GG.up_sdf[l];
+        up_surf[l] = GG.fresh[l] || L->surf_version != GG.up_surf[l];
+        up_sh[l] = GG.fresh[l] || L->sh_version != GG.up_sh[l];
+        if (up_sdf[l]) need += (VkDeviceSize)nv * 4 + (VkDeviceSize)nb + 64;
+        if (up_surf[l]) need += (VkDeviceSize)L->nsurf * 16 + 32;
+        if (up_sh[l]) need += (VkDeviceSize)np * 25 + 64;
+    }
+    if (need > GG.staging_cap[f]) {   /* this slot's buffer: the GPU finished with it */
+        buffer_destroy(&GG.staging[f]);
+        GG.staging_cap[f] = need + need / 4 + 4096;
+        if (!buffer_create(&GG.staging[f], GG.staging_cap[f], VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true)) { GG.staging_cap[f] = 0; return; }
+    }
+    /* the previous frames' compute work read these buffers: copies wait for it */
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    VkDeviceSize at = 0;
+#define GG_COPY(kind, src_off, bytes)                                                                       \
+    do {                                                                                                     \
+        VkBufferCopy bc = {(src_off), GG.off[l][kind], (bytes)};                                             \
+        if (bc.size) vkCmdCopyBuffer(cmd, GG.staging[f].buf, GG.buf[kind].buf, 1, &bc);                     \
+    } while (0)
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) {
+        const LxGiGpuLevel *L = &w->lev[l];
+        if (!L->on) continue;
+        int nv = L->sres[0] * L->sres[1] * L->sres[2], np = L->pres[0] * L->pres[1] * L->pres[2], nb = L->bres[0] * L->bres[1] * L->bres[2];
+        uint8_t *base = GG.staging[f].mapped;
+        if (up_sdf[l]) {
+            float *d = gg_stage(fr, &at, (VkDeviceSize)nv * 4);
+            memcpy(d, L->sdf, (size_t)nv * 4);
+            GG_COPY(GGB_SDF, (VkDeviceSize)((uint8_t *)d - base), (VkDeviceSize)nv * 4);
+            uint8_t *bb = gg_stage(fr, &at, (VkDeviceSize)((nb + 3) & ~3));
+            memset(bb, 0, (size_t)((nb + 3) & ~3));
+            memcpy(bb, L->bricks, (size_t)nb);
+            GG_COPY(GGB_BRICKS, (VkDeviceSize)(bb - base), (VkDeviceSize)((nb + 3) & ~3));
+            GG.up_sdf[l] = L->sdf_version;
+        }
+        if (up_surf[l] && L->nsurf) {
+            void *d = gg_stage(fr, &at, (VkDeviceSize)L->nsurf * 16);
+            memcpy(d, L->surf, (size_t)L->nsurf * 16);
+            GG_COPY(GGB_SURF, (VkDeviceSize)((uint8_t *)d - base), (VkDeviceSize)L->nsurf * 16);
+        }
+        if (up_surf[l]) GG.up_surf[l] = L->surf_version;
+        if (up_sh[l]) {
+            uint16_t *h = gg_stage(fr, &at, (VkDeviceSize)np * 24);
+            for (size_t i = 0; i < (size_t)np * 12; i++) h[i] = f2h(L->sh[i]);
+            GG_COPY(GGB_SH, (VkDeviceSize)((uint8_t *)h - base), (VkDeviceSize)np * 24);
+            uint8_t *c = gg_stage(fr, &at, (VkDeviceSize)((np + 3) & ~3));
+            memset(c, 0, (size_t)((np + 3) & ~3));
+            memcpy(c, L->cls, (size_t)np);
+            GG_COPY(GGB_CLS, (VkDeviceSize)(c - base), (VkDeviceSize)((np + 3) & ~3));
+            GG.up_sh[l] = L->sh_version;
+        }
+        if (L->clear || GG.fresh[l]) vkCmdFillBuffer(cmd, GG.buf[GGB_RAD].buf, GG.off[l][GGB_RAD], (VkDeviceSize)nv * 8, 0);
+    }
+#undef GG_COPY
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    /* the parameters */
+    float *pp = GG.params[f].mapped;
+    memset(pp, 0, 4096);
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) {
+        const LxGiGpuLevel *L = &w->lev[l];
+        float *o = pp + l * 24;
+        int32_t *io = (int32_t *)o;
+        o[0] = L->origin[0]; o[1] = L->origin[1]; o[2] = L->origin[2]; o[3] = L->scell;
+        o[4] = L->pcell; o[5] = L->on ? 1.0f : 0.0f; o[6] = L->far;
+        for (int a = 0; a < 3; a++) { io[8 + a] = L->sres[a]; io[12 + a] = L->pres[a]; io[16 + a] = L->bres[a]; }
+        io[11] = GG.voff[l]; io[15] = GG.poff[l]; io[19] = GG.boff[l];
+        io[20] = GG.soff[l]; io[21] = L->nsurf; io[22] = L->relight_first; io[23] = L->relight_count;
+        if (GG.fresh[l] && L->on && !L->clear) { io[22] = 0; io[23] = L->nsurf; }   /* nothing on the GPU yet: light it all */
+    }
+    memcpy(pp + 72, w->sky, sizeof(float) * 12);
+    int32_t *counts = (int32_t *)(pp + 84);
+    counts[0] = w->nlights; counts[1] = w->bounce ? 1 : 0; counts[2] = w->njobs;
+    memcpy(pp + 88, w->lights, sizeof(float) * 12 * (size_t)w->nlights);
+    /* light the surface cache */
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GG.pl, 0, 1, &GG.set[f], 0, NULL);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GG.light);
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) {
+        const int32_t *io = (const int32_t *)(pp + l * 24);
+        if (!w->lev[l].on || io[23] <= 0) continue;
+        int32_t pc[4] = {l, 0, 0, 0};
+        vkCmdPushConstants(cmd, GG.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+        vkCmdDispatch(cmd, (uint32_t)((io[23] + 63) / 64), 1, 1);
+    }
+    for (int l = 0; l < LX_GI_GPU_LEVELS; l++) if (w->lev[l].on) GG.fresh[l] = false;
+    /* trace the probes */
+    if (w->njobs > 0) {
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+        int n = lx_mini(w->njobs, LX_GI_GPU_JOBS);
+        memcpy(GG.jobs[f].mapped, w->jobs, sizeof(LxGiGpuJob) * (size_t)n);
+        memcpy(GG.in_flight[f], w->jobs, sizeof(LxGiGpuJob) * (size_t)n);
+        GG.in_flight_n[f] = n;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, GG.probe);
+        vkCmdDispatch(cmd, (uint32_t)n, 1, 1);
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    }
+}
+
 static void upload_gi(VkCommandBuffer cmd, FrameData *fr) {
     const LxGiVolume *gv = lx_gi_volume();
     if (!gv->valid || !gv->sh) return;
@@ -3412,8 +3684,10 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
     } else if (R.gi_frame != R.frame_serial) {   /* once per frame: the first view's camera places the levels */
         R.gi_frame = R.frame_serial;
         lx_gi_set_view_dir(lx_v3(-view->view.m[2], -view->view.m[6], -view->view.m[10]));
+        gg_collect(fr);   /* the probes this slot traced last time round */
         lx_gi_update(s, gs, view->eye);
         upload_gi(cmd, fr);
+        gg_run(cmd, fr);
     }
     R.stats.gi_ms = lx_gi_last_ms();
     R.stats.gi_rays_traced = gs->gi_enabled ? lx_gi_last_ray_count() : 0;

@@ -1,0 +1,67 @@
+#version 450
+// Live GI on the GPU: light the surface cache (gi.c light_job). One thread per surface voxel of this frame's share:
+// direct light from every light with a soft shadow traced through the distance field, plus (more than one bounce)
+// the light the probes gathered there; times the surface's colour, plus its glow.
+layout(local_size_x = 64) in;
+#pragma lx_include gi_gpu_common.glsl
+layout(std430, set = 0, binding = 3) buffer Rad { uvec2 rad[]; };   // per voxel: rgb (half), surface flag (half)
+layout(push_constant) uniform PC { ivec4 a; } pc;   // x level
+
+vec3 unpack_rgb9e5(uint v) {
+    float scale = exp2(float(int(v >> 27) - 15 - 9));
+    return vec3(float(v & 511u), float((v >> 9) & 511u), float((v >> 18) & 511u)) * scale;
+}
+vec3 oct_decode(uint v) {
+    vec2 e = unpackSnorm2x16(v);
+    vec3 n = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+    return normalize(n);
+}
+void main() {
+    int l = pc.a.x;
+    Lev L = P.lev[l];
+    int k = int(gl_GlobalInvocationID.x);
+    if (k >= L.surf.w || L.surf.y <= 0) return;
+    uvec4 s = surf[L.surf.x + (L.surf.z + k) % L.surf.y];
+    if ((s.y >> 24) == 0u) return;   // nothing to light there
+    int i = int(s.x);
+    ivec3 v = ivec3(i % L.sres.x, (i / L.sres.x) % L.sres.y, i / (L.sres.x * L.sres.y));
+    vec3 c = L.org.xyz + (vec3(v) + 0.5) * L.org.w;
+    vec3 n = oct_decode(s.z);
+    vec3 albedo = unpackUnorm4x8(s.y).rgb, glow = unpack_rgb9e5(s.w);
+    float sd = sdf[L.sres.w + i];
+    if (sd < 0.0) n = -n;   // seen from behind: light its back
+    vec3 p = c - n * abs(sd);
+    vec3 from = p + n * (L.org.w * 1.2);
+    vec3 e = vec3(0.0);
+    for (int li = 0; li < P.counts.x; li++) {
+        vec4 a = P.lights[li * 3], b = P.lights[li * 3 + 1], col = P.lights[li * 3 + 2];
+        int kind = int(a.w + 0.5);
+        vec3 ld;
+        float att, dist;
+        if (kind == LDIR) { ld = -b.xyz; att = 1.0; dist = 1e4; }
+        else {
+            vec3 to = a.xyz - p;
+            float d2 = max(dot(to, to), 1e-4), r2 = col.w * col.w;
+            if (d2 > r2) continue;
+            dist = sqrt(d2);
+            ld = to / dist;
+            float w = clamp(1.0 - (d2 / r2) * (d2 / r2), 0.0, 1.0);
+            att = w * w / d2;
+            if (kind == LSPOT) {
+                float cd = dot(-ld, b.xyz), lo = b.w, hi = lo + (1.0 - lo) * 0.25;
+                float t = clamp((cd - lo) / max(hi - lo, 1e-4), 0.0, 1.0);
+                att *= t * t * (3.0 - 2.0 * t);
+            }
+            dist -= L.org.w;
+        }
+        float ndl = dot(n, ld);
+        if (ndl <= 0.0 || att <= 0.0) continue;
+        float sh_ = shadow(from, ld, dist, l);
+        if (sh_ <= 0.0) continue;
+        e += col.rgb * (ndl * att * sh_);
+    }
+    if (P.counts.y != 0) e += probe_irradiance(l, p + n * (L.cell.x * 0.5), n);
+    vec3 r = min(albedo * e / PI + glow, vec3(60000.0));
+    rad[L.sres.w + i] = uvec2(packHalf2x16(r.rg), packHalf2x16(vec2(r.b, 1.0)));
+}

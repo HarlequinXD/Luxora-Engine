@@ -1,0 +1,82 @@
+#version 450
+// Live GI on the GPU: trace the picked probes (gi.c probe_trace). One workgroup per probe, one thread per ray (and
+// more rays per thread past 64): a spherical Fibonacci set turned by the job's rotation; a ray that hits a surface
+// brings back the surface cache's light there, one that leaves the coarsest level the sky. Fireflies are capped
+// at 12x the update's average, then the rays are summed into L1 SH (12 floats, scaled by the solid angle per ray).
+layout(local_size_x = 64) in;
+#pragma lx_include gi_gpu_common.glsl
+layout(std430, set = 0, binding = 3) readonly buffer Rad { uvec2 rad[]; };
+struct Job { uvec4 a; vec4 q; };   // level, probe, rays, generation; rotation (x y z w)
+layout(std430, set = 0, binding = 7) readonly buffer Jobs { Job jobs[]; };
+layout(std430, set = 0, binding = 8) writeonly buffer Results { float results[]; };   // 12 per job
+
+const int MAXR = 512;
+shared vec3 s_rad[MAXR];
+shared float s_sum[64 * 12];
+
+vec3 surface_light(int l, vec3 p) {
+    Lev L = P.lev[l];
+    ivec3 v = ivec3(floor((p - L.org.xyz) / L.org.w));
+    float best = 1e30;
+    vec3 out_ = vec3(0.0);
+    for (int dz = -1; dz <= 1; dz++)
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                ivec3 q = v + ivec3(dx, dy, dz);
+                if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, L.sres.xyz))) continue;
+                int i = L.sres.w + vidx(l, q);
+                uvec2 r = rad[i];
+                vec2 bs = unpackHalf2x16(r.y);
+                if (bs.y < 0.5) continue;   // not a surface voxel
+                float w = abs(sdf[i]) + 0.5 * L.org.w * float(dx * dx + dy * dy + dz * dz);
+                if (w < best) { best = w; out_ = vec3(unpackHalf2x16(r.x), bs.x); }
+            }
+    return out_;
+}
+vec3 qrot(vec4 q, vec3 v) { vec3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+void main() {
+    Job j = jobs[gl_WorkGroupID.x];
+    int l = int(j.a.x), pi = int(j.a.y), N = min(int(j.a.z), MAXR), tid = int(gl_LocalInvocationID.x);
+    Lev L = P.lev[l];
+    ivec3 v = ivec3(pi % L.pres.x, (pi / L.pres.x) % L.pres.y, pi / (L.pres.x * L.pres.y));
+    vec3 o = L.org.xyz + (vec3(v) + 0.5) * L.cell.x;
+    float lsum = 0.0;
+    for (int r = tid; r < N; r += 64) {
+        float zz = 1.0 - (2.0 * float(r) + 1.0) / float(N), rr = sqrt(max(0.0, 1.0 - zz * zz)), a = float(r) * 2.39996323;
+        vec3 d = qrot(j.q, vec3(rr * cos(a), zz, rr * sin(a)));
+        int hl;
+        vec3 hp;
+        vec3 c = march(o, d, 1e4, l, hl, hp) ? surface_light(hl, hp) : sky_radiance(d);
+        s_rad[r] = c;
+        lsum += luma(c);
+    }
+    s_sum[tid] = lsum;
+    barrier();
+    for (int st = 32; st > 0; st >>= 1) {
+        if (tid < st) s_sum[tid] += s_sum[tid + st];
+        barrier();
+    }
+    float cap = max(s_sum[0] / float(N) * 12.0, 1e-4);
+    barrier();
+    float c[12];
+    for (int b = 0; b < 12; b++) c[b] = 0.0;
+    for (int r = tid; r < N; r += 64) {
+        float zz = 1.0 - (2.0 * float(r) + 1.0) / float(N), rr = sqrt(max(0.0, 1.0 - zz * zz)), a = float(r) * 2.39996323;
+        vec3 d = qrot(j.q, vec3(rr * cos(a), zz, rr * sin(a)));
+        vec3 rad_ = s_rad[r];
+        float lum = luma(rad_);
+        if (lum > cap) rad_ *= cap / lum;
+        vec4 shb = vec4(0.282095, 0.488603 * d.y, 0.488603 * d.z, 0.488603 * d.x);
+        for (int b = 0; b < 4; b++) { c[b] += rad_.r * shb[b]; c[4 + b] += rad_.g * shb[b]; c[8 + b] += rad_.b * shb[b]; }
+    }
+    for (int b = 0; b < 12; b++) s_sum[tid * 12 + b] = c[b];
+    barrier();
+    for (int st = 32; st > 0; st >>= 1) {
+        if (tid < st)
+            for (int b = 0; b < 12; b++) s_sum[tid * 12 + b] += s_sum[(tid + st) * 12 + b];
+        barrier();
+    }
+    if (tid < 12) results[gl_WorkGroupID.x * 12 + uint(tid)] = s_sum[tid] * (4.0 * PI / float(N));
+}

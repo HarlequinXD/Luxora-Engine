@@ -96,7 +96,18 @@ static struct {
     float ms_last;
     bool walls;
     LxGiVolume volume;
+    /* on the GPU (lx_gi_set_gpu): this frame's work for the renderer */
+    LxGiGpuWork work;
+    LxGiGpuJob *jobs;
+    int njobs, cjobs;
+    uint32_t gen[NLEV];        /* bumped when a level moves or starts over: results traced before don't fit it */
+    uint32_t surf_ver[NLEV];
+    uint32_t *smat[NLEV];      /* per surface voxel: what the GPU needs to light it (LxGiGpuLevel.surf) */
+    int csmat[NLEV];
+    bool relight_all[NLEV];    /* its surface list changed: light every surface, from a cleared volume */
+    int fb_rounds[NLEV];       /* more bounces still to gather once the probes have settled */
 } G = {.walls = true};
+static bool g_gpu;
 
 void lx_gi_init(void) {
     memset(&G, 0, sizeof G);
@@ -109,6 +120,8 @@ static void level_free(Level *L) {
 }
 void lx_gi_shutdown(void) {
     lx_bvh_free(&G.bvh);
+    lx_free(G.jobs);
+    for (int l = 0; l < NLEV; l++) lx_free(G.smat[l]);
     for (int l = 0; l < NLEV; l++) level_free(&G.lv[l]);
     memset(&G, 0, sizeof G);
     G.walls = true;
@@ -126,6 +139,13 @@ void lx_gi_reset(void) {
     }
 }
 const LxGiVolume *lx_gi_volume(void) { return &G.volume; }
+void lx_gi_set_gpu(bool on) {
+    if (on == g_gpu) return;
+    g_gpu = on;
+    for (int l = 0; l < NLEV; l++) G.lv[l].on = false;   /* start over the new way */
+}
+bool lx_gi_gpu(void) { return g_gpu; }
+const LxGiGpuWork *lx_gi_gpu_work(void) { return &G.work; }
 int lx_gi_last_ray_count(void) { return G.rays_last; }
 float lx_gi_last_ms(void) { return G.ms_last; }
 int lx_gi_moving_triangles(void) { return 0; }   /* moving objects are lit by the GI but don't block or bounce it */
@@ -298,6 +318,7 @@ static void level_place(Level *L, int lev, LxVec3 eye, int P, float pcell) {
     }
     bool fresh = !L->on || L->pcell != pcell || L->pres[0] != pres[0] || L->pres[1] != pres[1];
     if (!fresh && oc[0] == L->oc[0] && oc[1] == L->oc[1] && oc[2] == L->oc[2]) return;
+    G.gen[lev]++;   /* probes traced for where it was don't fit where it is */
     int d[3] = {oc[0] - L->oc[0], oc[1] - L->oc[1], oc[2] - L->oc[2]};
     if (!fresh && (abs(d[0]) >= pres[0] || abs(d[1]) >= pres[1] || abs(d[2]) >= pres[2])) fresh = true;
     if (fresh) {
@@ -399,6 +420,81 @@ static void sdf_job(void *user, int begin, int end, int thread) {
         L->tri[i] = id;
     }
 }
+/* ---------------------------------------------------------------- the surface cache, for the GPU */
+static uint32_t pack_unorm4(LxVec3 c) {
+    uint32_t r = (uint32_t)(lx_clampf(c.x, 0, 1) * 255.0f + 0.5f), g = (uint32_t)(lx_clampf(c.y, 0, 1) * 255.0f + 0.5f),
+             b = (uint32_t)(lx_clampf(c.z, 0, 1) * 255.0f + 0.5f);
+    return r | g << 8 | b << 16 | 255u << 24;
+}
+static uint32_t pack_oct(LxVec3 n) {   /* a unit normal as two signed 16-bit numbers (octahedral) */
+    float l1 = fabsf(n.x) + fabsf(n.y) + fabsf(n.z);
+    float x = n.x / lx_maxf(l1, 1e-8f), y = n.y / lx_maxf(l1, 1e-8f);
+    if (n.z < 0) {
+        float ox = (1.0f - fabsf(y)) * (x >= 0 ? 1.0f : -1.0f), oy = (1.0f - fabsf(x)) * (y >= 0 ? 1.0f : -1.0f);
+        x = ox; y = oy;
+    }
+    int16_t a = (int16_t)lroundf(lx_clampf(x, -1, 1) * 32767.0f), b = (int16_t)lroundf(lx_clampf(y, -1, 1) * 32767.0f);
+    return (uint32_t)(uint16_t)a | (uint32_t)(uint16_t)b << 16;
+}
+static uint32_t pack_rgb9e5(LxVec3 c) {   /* HDR colour, shared exponent */
+    float m = lx_maxf(lx_maxf(lx_maxf(c.x, c.y), c.z), 0.0f);
+    if (m < 1e-7f) return 0;
+    m = lx_minf(m, 65408.0f);
+    int e = (int)floorf(log2f(m)) + 1 + 15;
+    e = lx_clampi(e, 0, 31);
+    float scale = exp2f((float)(e - 15 - 9));
+    if ((int)floorf(m / scale + 0.5f) == 512) { e = lx_mini(e + 1, 31); scale *= 2; }
+    uint32_t r = (uint32_t)lx_clampf(floorf(lx_maxf(c.x, 0) / scale + 0.5f), 0, 511), g = (uint32_t)lx_clampf(floorf(lx_maxf(c.y, 0) / scale + 0.5f), 0, 511),
+             b = (uint32_t)lx_clampf(floorf(lx_maxf(c.z, 0) / scale + 0.5f), 0, 511);
+    return r | g << 9 | b << 18 | (uint32_t)e << 27;
+}
+/* a surface voxel's normal, colour and glow (what the light pass needs); false: nothing to light there */
+static bool surface_material(const Level *L, int i, LxVec3 *n, LxVec3 *albedo, LxVec3 *glow) {
+    int32_t t = L->tri[i];
+    *glow = lx_v3(0, 0, 0);
+    if (!t) return false;
+    if (t == TERRAIN_TRI) {
+        int x = i % L->sres[0], y = (i / L->sres[0]) % L->sres[1], z = i / (L->sres[0] * L->sres[1]);
+        LxVec3 c = lx_add3(L->origin, lx_v3((x + 0.5f) * L->scell, (y + 0.5f) * L->scell, (z + 0.5f) * L->scell));
+        float h;
+        return lx_terrain_query(&G.tq, c.x, c.z, &h, n, albedo);
+    }
+    const LxBvh *b = &G.bvh;
+    int ti = t - 1;
+    if (ti >= b->tri_count) return false;
+    *n = b->normals[ti];
+    const LxTriMaterial *mt = &b->materials[b->mat_index[ti]];
+    *albedo = b->tri_albedo ? lx_bvh_tri_albedo(b, ti) : mt->albedo;   /* its own part of the texture */
+    *glow = mt->emissive;
+    return true;
+}
+typedef struct SurfJob { Level *L; uint32_t *out; } SurfJob;
+static void surf_job(void *user, int begin, int end, int thread) {
+    LX_UNUSED(thread);
+    SurfJob *j = user;
+    for (int k = begin; k < end; k++) {
+        int i = j->L->slist[k];
+        uint32_t *o = &j->out[k * 4];
+        LxVec3 n, albedo, glow;
+        o[0] = (uint32_t)i;
+        if (!surface_material(j->L, i, &n, &albedo, &glow)) { o[1] = o[2] = o[3] = 0; continue; }   /* alpha 0: skipped */
+        o[1] = pack_unorm4(albedo);
+        o[2] = pack_oct(n);
+        o[3] = pack_rgb9e5(glow);
+    }
+}
+static void surfaces_for_gpu(Level *L) {
+    int l = (int)(L - G.lv);
+    if (G.csmat[l] < L->nsurf) {
+        G.csmat[l] = L->nsurf + L->nsurf / 4 + 64;
+        G.smat[l] = lx_realloc(G.smat[l], sizeof(uint32_t) * 4 * (size_t)G.csmat[l]);
+    }
+    SurfJob j = {L, G.smat[l]};
+    if (L->nsurf) lx_parallel_for(L->nsurf, 256, surf_job, &j);
+    G.surf_ver[l]++;
+    G.relight_all[l] = true;
+    L->nnew = 0;   /* every surface is lit this frame */
+}
 static void rebuild_surfaces(Level *L) {
     L->nsurf = 0;
     float band = L->scell * 0.8f;
@@ -413,6 +509,7 @@ static void rebuild_surfaces(Level *L) {
         LX_VEC_PUSH(L->slist, L->nsurf, L->csurf, i);
     }
     if (L->srr >= L->nsurf) L->srr = 0;
+    if (g_gpu) surfaces_for_gpu(L);
 }
 
 /* empty space: a brick is empty when none of its voxels is near a surface; each brick knows how far (in bricks,
@@ -618,7 +715,74 @@ static void light_job(void *user, int begin, int end, int thread) {
 }
 
 /* a probe's rays: a spherical Fibonacci set, turned at random every update so the history covers every
- * direction evenly */
+ * direction evenly. One update's estimate (L1 SH, already scaled by the solid angle per ray) into c. */
+static void probe_trace(const Level *L, int lev, int i, int N, LxQuat q, float c[12]) {
+    int x = i % L->pres[0], y = (i / L->pres[0]) % L->pres[1], z = i / (L->pres[0] * L->pres[1]);
+    LxVec3 o = lx_add3(L->origin, lx_v3((x + 0.5f) * L->pcell, (y + 0.5f) * L->pcell, (z + 0.5f) * L->pcell));
+    LxVec3 rad_ray[512], dir_ray[512];
+    if (N > 512) N = 512;
+    float mean = 0;
+    for (int r = 0; r < N; r++) {
+        float zz = 1.0f - (2.0f * r + 1.0f) / (float)N, rr = sqrtf(lx_maxf(0, 1 - zz * zz)), a = (float)r * 2.39996323f;
+        LxVec3 d = lx_quat_rotate(q, lx_v3(rr * cosf(a), zz, rr * sinf(a)));
+        int hl;
+        LxVec3 hp;
+        dir_ray[r] = d;
+        rad_ray[r] = march(o, d, 1e4f, lev, &hl, &hp, NULL) ? surface_light(&G.lv[hl], hp) : sky_radiance(d);
+        mean += luminance(rad_ray[r]);
+    }
+    mean /= (float)N;
+    /* fireflies: one ray finding a small, very bright spot (a lamp's hot surface, a sunlit gap) would flash the
+     * probe for an update; no ray may bring more than 12 times this update's average */
+    float cap = lx_maxf(mean * 12.0f, 1e-4f);
+    memset(c, 0, sizeof(float) * 12);
+    for (int r = 0; r < N; r++) {
+        LxVec3 rad = rad_ray[r], d = dir_ray[r];
+        float lum = luminance(rad);
+        if (lum > cap) rad = lx_scale3(rad, cap / lum);
+        float sh[4] = {SH_C0, SH_C1 * d.y, SH_C1 * d.z, SH_C1 * d.x};
+        for (int b = 0; b < 4; b++) { c[b] += rad.x * sh[b]; c[4 + b] += rad.y * sh[b]; c[8 + b] += rad.z * sh[b]; }
+    }
+    float w = 4.0f * LX_PI / (float)N;
+    for (int b = 0; b < 12; b++) c[b] *= w;
+}
+/* An update's estimate into the probe's history.
+ * Stable and quick at once: how far this update's brightness is from the history, against how much it usually
+ * jumps (the noise of a handful of rays). Within the noise: blend in gently, so a settled probe stays still. Well
+ * beyond it (a light switched on, a door opened): blend in fast, so the change shows at once. */
+static void probe_blend(Level *L, int i, const float c[12]) {
+    float *s = &L->sh[i * SH_FLOATS];
+    float est = luminance(lx_v3(c[0], c[4], c[8])), was = luminance(lx_v3(s[0], s[4], s[8]));
+    float a;
+    if (!L->hist[i]) {
+        a = 1.0f;
+        L->var[i] = est * est * 0.04f;
+    } else {
+        float diff = est - was, noise = sqrtf(L->var[i]) + 0.03f * lx_maxf(was, 0) + 1e-5f;
+        float z = fabsf(diff) / noise;
+        float base = lx_maxf(1.0f / (float)(L->hist[i] + 1), G.alpha_min);
+        if (z < 2.0f) a = lx_maxf(1.0f / (float)(L->hist[i] + 1), G.alpha_min * 0.35f);
+        else a = lx_minf(base * (1.0f + (z - 2.0f) * 0.5f), 0.65f);
+        L->var[i] += (diff * diff - L->var[i]) * 0.15f;
+    }
+    for (int b = 0; b < 12; b++) s[b] += (c[b] - s[b]) * a;
+    if (L->hist[i] < 250) L->hist[i]++;
+}
+/* this update's rays for probe i (fewer out in the open, twice as many starting over) and their turn */
+static int probe_rays(const Level *L, int i, int rays) {
+    int N = L->cls[i] == 2 ? lx_maxi(rays / 2, 8) : rays;
+    if (!L->hist[i]) N *= 2;   /* starting over: twice the rays, so the first estimate isn't a noisy one */
+    return lx_mini(N, 512);
+}
+static LxQuat probe_turn(uint32_t seed, int i) {
+    LxRng rng = lx_rng_seed(seed, (uint64_t)i * 2654435761u + 1u);
+    return lx_quat_norm((LxQuat){lx_rng_f(&rng) - 0.5f, lx_rng_f(&rng) - 0.5f, lx_rng_f(&rng) - 0.5f, lx_rng_f(&rng) - 0.5f});
+}
+static bool probe_buried(const Level *L, int i) {
+    int x = i % L->pres[0], y = (i / L->pres[0]) % L->pres[1], z = i / (L->pres[0] * L->pres[1]);
+    LxVec3 o = lx_add3(L->origin, lx_v3((x + 0.5f) * L->pcell, (y + 0.5f) * L->pcell, (z + 0.5f) * L->pcell));
+    return sdf_at(L, o) < -0.05f * L->pcell;
+}
 typedef struct ProbeJob { Level *L; int lev; const int *idx; int rays; uint32_t seed; float rays_done; } ProbeJob;
 static void probe_job(void *user, int begin, int end, int thread) {
     LX_UNUSED(thread);
@@ -626,58 +790,11 @@ static void probe_job(void *user, int begin, int end, int thread) {
     Level *L = j->L;
     for (int k = begin; k < end; k++) {
         int i = j->idx[k];
-        int x = i % L->pres[0], y = (i / L->pres[0]) % L->pres[1], z = i / (L->pres[0] * L->pres[1]);
-        LxVec3 o = lx_add3(L->origin, lx_v3((x + 0.5f) * L->pcell, (y + 0.5f) * L->pcell, (z + 0.5f) * L->pcell));
         if (L->need[i]) L->need[i]--;
-        if (sdf_at(L, o) < -0.05f * L->pcell) { L->hist[i] = 0; continue; }   /* buried in a wall: filled from its neighbours */
-        LxRng rng = lx_rng_seed(j->seed, (uint64_t)i * 2654435761u + 1u);
-        LxQuat q = lx_quat_norm((LxQuat){lx_rng_f(&rng) - 0.5f, lx_rng_f(&rng) - 0.5f, lx_rng_f(&rng) - 0.5f, lx_rng_f(&rng) - 0.5f});
-        int N = L->cls[i] == 2 ? lx_maxi(j->rays / 2, 8) : j->rays;
-        if (!L->hist[i]) N *= 2;   /* starting over: twice the rays, so the first estimate isn't a noisy one */
-        LxVec3 rad_ray[512], dir_ray[512];
-        if (N > 512) N = 512;
-        float mean = 0;
-        for (int r = 0; r < N; r++) {
-            float zz = 1.0f - (2.0f * r + 1.0f) / (float)N, rr = sqrtf(lx_maxf(0, 1 - zz * zz)), a = (float)r * 2.39996323f;
-            LxVec3 d = lx_quat_rotate(q, lx_v3(rr * cosf(a), zz, rr * sinf(a)));
-            int hl;
-            LxVec3 hp;
-            dir_ray[r] = d;
-            rad_ray[r] = march(o, d, 1e4f, j->lev, &hl, &hp, NULL) ? surface_light(&G.lv[hl], hp) : sky_radiance(d);
-            mean += luminance(rad_ray[r]);
-        }
-        mean /= (float)N;
-        /* fireflies: one ray finding a small, very bright spot (a lamp's hot surface, a sunlit gap) would flash the
-         * probe for an update; no ray may bring more than 12 times this update's average */
-        float cap = lx_maxf(mean * 12.0f, 1e-4f);
-        float c[12] = {0};
-        for (int r = 0; r < N; r++) {
-            LxVec3 rad = rad_ray[r], d = dir_ray[r];
-            float lum = luminance(rad);
-            if (lum > cap) rad = lx_scale3(rad, cap / lum);
-            float sh[4] = {SH_C0, SH_C1 * d.y, SH_C1 * d.z, SH_C1 * d.x};
-            for (int b = 0; b < 4; b++) { c[b] += rad.x * sh[b]; c[4 + b] += rad.y * sh[b]; c[8 + b] += rad.z * sh[b]; }
-        }
-        float w = 4.0f * LX_PI / (float)N;
-        float *s = &L->sh[i * SH_FLOATS];
-        /* Stable and quick at once: how far this update's brightness is from the history, against how much it
-         * usually jumps (the noise of a handful of rays). Within the noise: blend in gently, so a settled probe stays
-         * still. Well beyond it (a light switched on, a door opened): blend in fast, so the change shows at once. */
-        float est = luminance(lx_v3(c[0] * w, c[4] * w, c[8] * w)), was = luminance(lx_v3(s[0], s[4], s[8]));
-        float a;
-        if (!L->hist[i]) {
-            a = 1.0f;
-            L->var[i] = est * est * 0.04f;
-        } else {
-            float diff = est - was, noise = sqrtf(L->var[i]) + 0.03f * lx_maxf(was, 0) + 1e-5f;
-            float z = fabsf(diff) / noise;
-            float base = lx_maxf(1.0f / (float)(L->hist[i] + 1), G.alpha_min);
-            if (z < 2.0f) a = lx_maxf(1.0f / (float)(L->hist[i] + 1), G.alpha_min * 0.35f);
-            else a = lx_minf(base * (1.0f + (z - 2.0f) * 0.5f), 0.65f);
-            L->var[i] += (diff * diff - L->var[i]) * 0.15f;
-        }
-        for (int b = 0; b < 12; b++) s[b] += (c[b] * w - s[b]) * a;
-        if (L->hist[i] < 250) L->hist[i]++;
+        if (probe_buried(L, i)) { L->hist[i] = 0; continue; }   /* buried in a wall: filled from its neighbours */
+        float c[12];
+        probe_trace(L, j->lev, i, probe_rays(L, i, j->rays), probe_turn(j->seed, i), c);
+        probe_blend(L, i, c);
     }
 }
 
@@ -907,9 +1024,133 @@ static void publish(void) {
     }
 }
 
+/* ---------------------------------------------------------------- the GPU's share */
+/* A level's work this frame on the GPU: which part of its surface cache to light, which probes to trace. */
+static void gpu_level_work(Level *L, int l, const int *pick, int n, bool hard) {
+    LxGiGpuLevel *W = &G.work.lev[l];
+    W->relight_first = W->relight_count = 0;
+    W->clear = false;
+    if (hard) G.fb_rounds[l] = G.bounces > 1 ? G.bounces : 0;
+    /* light the surfaces: all of them when the list changed, else a share every frame while probes are updating,
+     * and after they settle for a few more rounds of bounce light (each round, the open probes gather again) */
+    if (G.relight_all[l]) {
+        W->clear = true;
+        W->relight_count = L->nsurf;
+        G.relight_all[l] = false;
+        if (G.bounces > 1 && G.fb_rounds[l] < G.bounces) G.fb_rounds[l] = G.bounces;
+    } else if (L->nsurf && (n || G.fb_rounds[l] > 0)) {
+        W->relight_first = L->srr;
+        W->relight_count = lx_mini(L->nsurf, lx_maxi(L->nsurf / 3, 2048));
+        L->srr = (L->srr + W->relight_count) % L->nsurf;
+    }
+    if (!n && G.fb_rounds[l] > 0) {   /* settled: one more bounce */
+        G.fb_rounds[l]--;
+        for (int i = 0; i < L->np; i++) if (L->cls[i] && L->need[i] < 2) L->need[i] = 2;
+    }
+    uint32_t seed = G.frame * 2654435761u + (uint32_t)l;
+    for (int k = 0; k < n; k++) {
+        int i = pick[k];
+        if (L->need[i]) L->need[i]--;
+        if (probe_buried(L, i)) { L->hist[i] = 0; continue; }
+        if (G.njobs >= LX_GI_GPU_JOBS) break;
+        if (G.njobs == G.cjobs) { G.cjobs = G.cjobs ? G.cjobs * 2 : 1024; G.jobs = lx_realloc(G.jobs, sizeof(LxGiGpuJob) * (size_t)G.cjobs); }
+        LxGiGpuJob *j = &G.jobs[G.njobs++];
+        LxQuat q = probe_turn(seed, i);
+        j->level = (uint32_t)l;
+        j->probe = (uint32_t)i;
+        j->rays = (uint32_t)probe_rays(L, i, G.rays_per_probe);
+        j->gen = G.gen[l];
+        j->quat[0] = q.x; j->quat[1] = q.y; j->quat[2] = q.z; j->quat[3] = q.w;
+        G.rays_last += (int)j->rays;
+    }
+    L->feedback = false;
+}
+static void gpu_publish(void) {
+    LxGiGpuWork *w = &G.work;
+    w->active = false;
+    for (int l = 0; l < NLEV; l++) {
+        const Level *L = &G.lv[l];
+        LxGiGpuLevel *W = &w->lev[l];
+        W->on = L->on;
+        if (!L->on) continue;
+        w->active = true;
+        W->origin[0] = L->origin.x; W->origin[1] = L->origin.y; W->origin[2] = L->origin.z;
+        W->scell = L->scell; W->pcell = L->pcell; W->far = TRUNC * L->scell;
+        for (int a = 0; a < 3; a++) { W->sres[a] = L->sres[a]; W->pres[a] = L->pres[a]; W->bres[a] = L->bres[a]; }
+        W->sdf = L->sdf; W->bricks = L->bdist; W->sh = L->sh; W->cls = L->cls;
+        W->surf = G.smat[l]; W->nsurf = L->nsurf;
+        W->sdf_version = L->sdf_version; W->surf_version = G.surf_ver[l]; W->sh_version = L->version; W->gen = G.gen[l];
+    }
+    w->nlights = G.nlights;
+    for (int i = 0; i < G.nlights; i++) {
+        const Light *lt = &G.lights[i];
+        float *o = w->lights[i];
+        o[0] = lt->pos.x; o[1] = lt->pos.y; o[2] = lt->pos.z; o[3] = (float)lt->kind;
+        o[4] = lt->dir.x; o[5] = lt->dir.y; o[6] = lt->dir.z; o[7] = lt->cos_cone;
+        o[8] = lt->color.x; o[9] = lt->color.y; o[10] = lt->color.z; o[11] = lt->range;
+    }
+    const LxEnvironment *e = &G.env;
+    float sky[12] = {e->sky_zenith.x, e->sky_zenith.y, e->sky_zenith.z, e->ambient_intensity, e->sky_horizon.x, e->sky_horizon.y,
+                     e->sky_horizon.z, 0, e->ground_color.x, e->ground_color.y, e->ground_color.z, 0};
+    memcpy(w->sky, sky, sizeof sky);
+    w->bounce = G.bounces > 1;
+    w->njobs = G.njobs;
+    w->jobs = G.jobs;
+}
+void lx_gi_gpu_apply(const LxGiGpuJob *jobs, const float *results, int n) {
+    bool touched[NLEV] = {false};
+    for (int k = 0; k < n; k++) {
+        const LxGiGpuJob *j = &jobs[k];
+        if (j->level >= NLEV || j->gen != G.gen[j->level]) continue;   /* the level moved since: it doesn't fit */
+        Level *L = &G.lv[j->level];
+        if (!L->on || (int)j->probe >= L->np) continue;
+        const float *c = results + (size_t)k * 12;
+        bool ok = true;
+        for (int b = 0; b < 12; b++) ok = ok && isfinite(c[b]);
+        if (!ok) continue;
+        probe_blend(L, (int)j->probe, c);
+        touched[j->level] = true;
+    }
+    for (int l = 0; l < NLEV; l++)
+        if (touched[l]) {
+            fill_buried(&G.lv[l]);
+            G.lv[l].version++;
+        }
+    publish();
+    if (g_gpu) gpu_publish();
+}
+/* the GPU's work done on the CPU instead (tests: the same bookkeeping, and the same answers as the CPU path) */
+void lx_gi_gpu_emulate(void) {
+    const LxGiGpuWork *w = &G.work;
+    for (int l = 0; l < NLEV; l++) {
+        const LxGiGpuLevel *W = &w->lev[l];
+        Level *L = &G.lv[l];
+        if (!W->on || !L->on || !W->relight_count || !L->nsurf) continue;
+        static int *idx;
+        static int cidx;
+        if (cidx < W->relight_count) { cidx = W->relight_count; idx = lx_realloc(idx, sizeof(int) * (size_t)cidx); }
+        for (int k = 0; k < W->relight_count; k++) idx[k] = L->slist[(W->relight_first + k) % L->nsurf];
+        LightJob lj = {L, l, idx};
+        lx_parallel_for(W->relight_count, 128, light_job, &lj);
+    }
+    float *res = lx_alloc(sizeof(float) * 12 * (size_t)lx_maxi(w->njobs, 1));
+    for (int k = 0; k < w->njobs; k++) {
+        const LxGiGpuJob *j = &w->jobs[k];
+        LxQuat q = {j->quat[0], j->quat[1], j->quat[2], j->quat[3]};
+        probe_trace(&G.lv[j->level], (int)j->level, (int)j->probe, (int)j->rays, q, res + (size_t)k * 12);
+    }
+    LxGiGpuJob *copy = lx_alloc(sizeof(LxGiGpuJob) * (size_t)lx_maxi(w->njobs, 1));
+    memcpy(copy, w->jobs, sizeof(LxGiGpuJob) * (size_t)w->njobs);
+    lx_gi_gpu_apply(copy, res, w->njobs);
+    lx_free(copy);
+    lx_free(res);
+}
+
 void lx_gi_update(LxScene *s, const LxGraphicsSettings *g, LxVec3 eye) {
     double t0 = lx_time();
     G.rays_last = 0;
+    G.work.active = false;
+    G.njobs = 0;
     if (!g->gi_enabled || !s) { G.volume.valid = false; G.ms_last = 0; return; }
     if (!isfinite(eye.x) || !isfinite(eye.y) || !isfinite(eye.z)) eye = lx_v3(0, 0, 0);
     lx_scene_update_transforms(s);
@@ -985,6 +1226,7 @@ void lx_gi_update(LxScene *s, const LxGraphicsSettings *g, LxVec3 eye) {
     G.frame++;
     /* the budget: rays this frame, the finest level first (it's what's on screen up close) */
     int budget = lx_maxi(g->gi_rays_per_frame, 1024);
+    if (g_gpu) budget *= 4;   /* rays are cheap there: settles four times as fast for the same setting */
     static const float SHARE[NLEV] = {0.45f, 0.3f, 0.25f};
     static int *pick;
     static int pick_cap;
@@ -995,22 +1237,28 @@ void lx_gi_update(LxScene *s, const LxGraphicsSettings *g, LxVec3 eye) {
         if (pick_cap < L->np) { pick_cap = L->np; pick = lx_realloc(pick, sizeof(int) * (size_t)pick_cap); }
         int n = 0;
         /* probes that have never been traced come first (light everywhere soon, refined after) */
+        /* on the GPU a probe's result comes back a few frames later: one in flight isn't picked again meanwhile */
+        bool waiting = false;
         for (int k = 0; k < L->np && spent < rays && L->unlit; k++) {
             int i = L->order[k];
             if (L->hist[i] || !L->need[i] || !L->cls[i]) continue;
+            if (g_gpu && L->stamp[i] && G.frame - L->stamp[i] < 5) { waiting = true; continue; }
             pick[n++] = i;
             L->stamp[i] = G.frame;
             spent += (L->cls[i] == 1 ? G.rays_per_probe : G.rays_per_probe / 2) * 2;
         }
-        if (spent < rays) L->unlit = false;
+        if (spent < rays && !waiting) L->unlit = false;
         for (int scanned = 0; scanned < L->np && spent < rays; scanned++) {
             int i = L->rr;
             L->rr = (L->rr + 1) % L->np;
             if (!L->need[i] || L->stamp[i] == G.frame) continue;
+            if (g_gpu && L->stamp[i] && G.frame - L->stamp[i] < 5) continue;
             if (L->cls[i] == 0) { L->need[i] = 0; L->hist[i] = 0; continue; }
             pick[n++] = i;
+            if (g_gpu) L->stamp[i] = G.frame;
             spent += L->cls[i] == 1 ? G.rays_per_probe : G.rays_per_probe / 2;
         }
+        if (g_gpu) { gpu_level_work(L, l, pick, n, hard); continue; }
         if (L->nnew) {   /* new surfaces get their light before any ray sees them (else it would remember them dark) */
             LightJob lj = {L, l, L->snew};
             lx_parallel_for(L->nnew, 128, light_job, &lj);
@@ -1059,6 +1307,7 @@ void lx_gi_update(LxScene *s, const LxGraphicsSettings *g, LxVec3 eye) {
         G.rays_last += spent;
     }
     publish();
+    if (g_gpu) gpu_publish();
     G.ms_last = (float)((lx_time() - t0) * 1000.0);
 }
 
