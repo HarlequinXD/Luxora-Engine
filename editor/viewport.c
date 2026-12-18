@@ -111,14 +111,14 @@ static LxVec3 gizmo_axis_dir(int a) {
 
 static float gizmo_scale(LxVec3 c) { return lx_len3(lx_sub3(c, V.eye)) * 0.16f; }
 
-static int pick_axis(LxVec3 c) {
+static int pick_axis_at(LxVec3 c, const LxVec3 axes[3]) {
     LxVec2 m = lx_mouse_pos(), sc;
     if (!to_screen(c, &sc)) return -1;
     float s = gizmo_scale(c), best = 9.0f * ui_scale(ED.ui);
     int axis = -1;
     if (ED.gizmo == ED_GIZMO_ROTATE) {
         for (int a = 0; a < 3; a++) {
-            LxVec3 ax = gizmo_axis_dir(a), u = lx_norm3(lx_cross3(ax, fabsf(ax.y) < 0.9f ? lx_v3(0, 1, 0) : lx_v3(1, 0, 0))), v = lx_cross3(ax, u);
+            LxVec3 ax = axes[a], u = lx_norm3(lx_cross3(ax, fabsf(ax.y) < 0.9f ? lx_v3(0, 1, 0) : lx_v3(1, 0, 0))), v = lx_cross3(ax, u);
             LxVec2 prev = {0, 0};
             bool have = false;
             for (int i = 0; i <= 48; i++) {
@@ -138,7 +138,7 @@ static int pick_axis(LxVec3 c) {
     }
     for (int a = 0; a < 3; a++) {
         LxVec2 e;
-        if (!to_screen(lx_madd3(c, gizmo_axis_dir(a), s), &e)) continue;
+        if (!to_screen(lx_madd3(c, axes[a], s), &e)) continue;
         float d = dist_point_segment(m, sc, e);
         if (d < best) { best = d; axis = a; }
     }
@@ -146,6 +146,19 @@ static int pick_axis(LxVec3 c) {
     if (dc < 10.0f * ui_scale(ED.ui)) axis = 3;
     return axis;
 }
+static int pick_axis(LxVec3 c) {
+    LxVec3 axes[3] = {gizmo_axis_dir(0), gizmo_axis_dir(1), gizmo_axis_dir(2)};
+    return pick_axis_at(c, axes);
+}
+
+/* the gizmo for other tools (Lux Forge puts it on chosen points): the same look and feel as moving objects */
+int ed_gizmo_pick(LxVec3 centre, const LxVec3 axes[3]) { return V.view ? pick_axis_at(centre, axes) : -1; }
+float ed_gizmo_size(LxVec3 centre) { return gizmo_scale(centre); }
+float ed_axis_param(LxVec3 origin, LxVec3 axis, LxRay r) { return axis_param(origin, axis, r); }
+bool ed_ray_plane(LxRay r, LxVec3 p0, LxVec3 n, LxVec3 *hit) { return ray_plane(r, p0, n, hit); }
+LxVec3 ed_view_forward(void) { return lx_quat_rotate(cam_rot(), lx_v3(0, 0, -1)); }
+LxVec3 ed_view_eye(void) { return V.eye; }
+LxRay ed_mouse_ray(void) { return mouse_ray(); }
 
 /* ---------------- icons ---------------- */
 static bool needs_icon(LxEntity e) {
@@ -332,6 +345,12 @@ static void viewport_frame(UiNode *n) {
         V.pressed_in_view = false;
         return;
     }
+    /* Lux Forge: picking and moving a Forge Mesh's points, edges and faces */
+    if (ed_forge_editing() && V.axis < 0) {
+        ed_forge_viewport(mouse_ray(), hot && V.nav == 0 && !lx_key_down(LX_KEY_ALT), inside);
+        V.pressed_in_view = false;
+        return;
+    }
     /* gizmo / selection */
     bool can_gizmo = ED.selected && ED.gizmo != ED_GIZMO_SELECT && ED.play == ED_EDIT && lx_entity_valid(ED.scene, ED.selected);
     V.hover_axis = -1;
@@ -375,22 +394,19 @@ static void draw_arrow(UiCtx *ui, LxVec2 a, LxVec2 b, uint32_t col, float th, in
     else if (head == 2) ui_draw_rect(ui, b.x - s * 0.45f, b.y - s * 0.45f, s * 0.9f, s * 0.9f, col, 0);
 }
 
-static void draw_gizmo(UiCtx *ui) {
-    if (!ED.selected || !lx_entity_valid(ED.scene, ED.selected) || ED.play != ED_EDIT) return;
+static void draw_gizmo_at(UiCtx *ui, LxVec3 c, const LxVec3 axes[3], int active) {
     const UiTheme *t = ui_theme(ui);
-    LxVec3 c = lx_entity_world_position(ED.scene, ED.selected);
     LxVec2 sc;
     if (!to_screen(c, &sc)) return;
     float s = gizmo_scale(c), th = 2.4f * ui_scale(ui);
     uint32_t cols[3] = {t->axis_x, t->axis_y, t->axis_z};
-    int active = V.axis >= 0 ? V.axis : V.hover_axis;
     if (ED.gizmo == ED_GIZMO_SELECT) {
         ui_draw_ring(ui, sc.x, sc.y, 6 * ui_scale(ui), 2, UI_HEX(0xff8c1a), 16);
         return;
     }
     if (ED.gizmo == ED_GIZMO_ROTATE) {
         for (int a = 0; a < 3; a++) {
-            LxVec3 ax = gizmo_axis_dir(a), u = lx_norm3(lx_cross3(ax, fabsf(ax.y) < 0.9f ? lx_v3(0, 1, 0) : lx_v3(1, 0, 0))), v = lx_cross3(ax, u);
+            LxVec3 ax = axes[a], u = lx_norm3(lx_cross3(ax, fabsf(ax.y) < 0.9f ? lx_v3(0, 1, 0) : lx_v3(1, 0, 0))), v = lx_cross3(ax, u);
             uint32_t col = a == active ? UI_HEX(0xffe066) : cols[a];
             LxVec2 prev = {0, 0};
             bool have = false;
@@ -412,14 +428,14 @@ static void draw_gizmo(UiCtx *ui) {
     /* draw axes back to front */
     int order[3] = {0, 1, 2};
     float depth[3];
-    for (int a = 0; a < 3; a++) depth[a] = -lx_len3(lx_sub3(lx_madd3(c, gizmo_axis_dir(a), s), V.eye));
+    for (int a = 0; a < 3; a++) depth[a] = -lx_len3(lx_sub3(lx_madd3(c, axes[a], s), V.eye));
     for (int i = 0; i < 2; i++)
         for (int j = i + 1; j < 3; j++)
             if (depth[order[j]] < depth[order[i]]) { int tmp = order[i]; order[i] = order[j]; order[j] = tmp; }
     for (int k = 0; k < 3; k++) {
         int a = order[k];
         LxVec2 e;
-        if (!to_screen(lx_madd3(c, gizmo_axis_dir(a), s), &e)) continue;
+        if (!to_screen(lx_madd3(c, axes[a], s), &e)) continue;
         uint32_t col = a == active ? UI_HEX(0xffe066) : cols[a];
         draw_arrow(ui, sc, e, col, th, ED.gizmo == ED_GIZMO_SCALE ? 2 : 1);
     }
@@ -427,6 +443,12 @@ static void draw_gizmo(UiCtx *ui) {
     if (ED.gizmo == ED_GIZMO_SCALE) ui_draw_rect(ui, sc.x - 6 * ui_scale(ui), sc.y - 6 * ui_scale(ui), 12 * ui_scale(ui), 12 * ui_scale(ui), cc, 2);
     else ui_draw_ring(ui, sc.x, sc.y, 7 * ui_scale(ui), 2, cc, 16);
 }
+static void draw_gizmo(UiCtx *ui) {
+    if (!ED.selected || !lx_entity_valid(ED.scene, ED.selected) || ED.play != ED_EDIT) return;
+    LxVec3 axes[3] = {gizmo_axis_dir(0), gizmo_axis_dir(1), gizmo_axis_dir(2)};
+    draw_gizmo_at(ui, lx_entity_world_position(ED.scene, ED.selected), axes, V.axis >= 0 ? V.axis : V.hover_axis);
+}
+void ed_gizmo_draw(UiCtx *ui, LxVec3 centre, const LxVec3 axes[3], int active) { draw_gizmo_at(ui, centre, axes, active); }
 
 /* ---- collider wireframes for the selection ---- */
 static void wire_line(UiCtx *ui, LxVec3 a, LxVec3 b, uint32_t col) {
@@ -594,6 +616,7 @@ static void viewport_draw(UiNode *n, UiCtx *ui) {
     if (!game) {
         draw_icons(ui);
         if (ed_terrain_tool_active()) ed_terrain_draw(ui);
+        else if (ed_forge_editing()) ed_forge_draw(ui);
         else draw_gizmo(ui);
         draw_axis_triad(ui, n);
     }

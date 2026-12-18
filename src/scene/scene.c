@@ -98,6 +98,8 @@ void lx_scene_destroy(LxScene *s) {
         d->sgraph = NULL;
         lx_terrain_component_free(d->terrain);
         d->terrain = NULL;
+        lx_forge_component_free(d->forge);
+        d->forge = NULL;
     }
     lx_terrain_scene_destroyed(s);
     for (int i = 1; i < s->count; i++)
@@ -188,6 +190,8 @@ void lx_entity_destroy(LxScene *s, LxEntity e) {
     d->sgraph = NULL;
     lx_terrain_component_free(d->terrain);
     d->terrain = NULL;
+    lx_forge_component_free(d->forge);
+    d->forge = NULL;
     if (d->audio_voice >= 0) lx_audio_stop(s, e);
     if (d->crowd_sim) { lx_crowd_destroy(d->crowd_sim); d->crowd_sim = NULL; }   /* the slot is freed, not cleared: scene_destroy would free it again */
     if ((d->comps & LX_COMP_MESH) && d->mesh.static_geometry) s->static_version++;
@@ -226,6 +230,7 @@ static void copy_components(LxEntityData *dst, const LxEntityData *src) {
         if (!dst->terrain) dst->terrain = lx_alloc(sizeof *dst->terrain);
         *dst->terrain = *src->terrain;
     }
+    lx_forge_copy_component(dst, src);   /* and a Forge Mesh, with its own copy of the points and faces */
     memcpy(dst->tag, src->tag, sizeof dst->tag);
     memcpy(dst->prefab, src->prefab, sizeof dst->prefab);
 }
@@ -685,6 +690,18 @@ void lx_remove_component(LxScene *s, LxEntity e, LxComponentBits c) {
     if (c & (LX_COMP_ANIMATOR | LX_COMP_MESH)) lx_anim_free_entity(d);
     if (c & LX_COMP_STATE_GRAPH) lx_fsm_entity_free(d);
     if (c & LX_COMP_BAKE_VOLUME) d->vol_index = -1;
+    if ((c & LX_COMP_FORGE) && d->forge) {   /* its part objects go; the Mesh Renderer stops showing its faces */
+        lx_forge_component_free(d->forge);
+        d = lx_entity_data(s, e);
+        d->forge = NULL;
+        LxEntity kids[LX_FORGE_MATERIALS];
+        int n = 0;
+        for (LxEntity ch = d->first_child; ch && n < LX_FORGE_MATERIALS; ch = lx_entity_data(s, ch)->next_sibling)
+            if (lx_entity_data(s, ch)->generated == LX_GEN_FORGE_PART) kids[n++] = ch;
+        for (int i = 0; i < n; i++) lx_entity_destroy(s, kids[i]);
+        d = lx_entity_data(s, e);
+        if (!strncmp(d->mesh.mesh, "forge:", 6)) lx_strcpy(d->mesh.mesh, sizeof d->mesh.mesh, "builtin:cube");
+    }
     if (c & LX_COMP_TERRAIN) {   /* its chunk objects go; the terrain's files stay */
         lx_terrain_component_free(d->terrain);
         d->terrain = NULL;

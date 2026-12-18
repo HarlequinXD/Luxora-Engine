@@ -1154,6 +1154,112 @@ static void s_an_problems(void) {
     SMOKE_CHECK(n >= 3, "the graph's problems are reported (%d)", n);
     if (ED.view_tabs) ED.view_tabs->tab_index = 0;
 }
+#define NEAR_EPS(a, b, e) (fabsf((a) - (b)) <= (e))
+/* Lux Forge: make a Forge Cube, model it in Face and Edge mode, adjust a tool afterwards, undo, save and load */
+static LxForgeMesh *smoke_forge(void) { return ED.selected ? lx_get_forge(ED.scene, ED.selected) : NULL; }
+static float smoke_forge_top(void) {
+    LxForgeMesh *m = smoke_forge();
+    float y = -1e9f;
+    for (int i = 0; m && i < m->point_count; i++) y = lx_maxf(y, m->points[i].y);
+    return y;
+}
+static void s_forge_make(void) {
+    LxEntity e = ed_create("Forge Cube");
+    LxForgeMesh *m = lx_get_forge(ED.scene, e);
+    SMOKE_CHECK(m && ED.selected == e && m->face_count == 6, "Create > Forge Cube makes a Forge Mesh and picks it");
+    SMOKE_CHECK(lx_get_mesh(ED.scene, e) && lx_get_collider(ED.scene, e) && lx_get_collider(ED.scene, e)->shape == LX_COLLIDER_MESH,
+                "it draws and collides like any mesh");
+    LxVec3 p = lx_entity_position(ED.scene, e);
+    ED.game_view = false;
+    ED.cam_pos = lx_v3(p.x + 2.6f, p.y + 2.4f, p.z + 3.2f);
+    ED.cam_yaw = 39;
+    ED.cam_pitch = -30;
+    if (ED.inspector_tabs) ED.inspector_tabs->tab_index = 0;
+    ED.inspector_dirty = true;
+}
+static void s_forge_face(void) {
+    ed_forge_set_mode(3);
+    ed_forge_test_pick_face_facing(lx_v3(0, 1, 0));
+    SMOKE_CHECK(ed_forge_editing() && ed_forge_selection_count() == 1, "Face mode, the top face picked");
+}
+static void s_forge_extrude(void) {
+    SMOKE_CHECK(ed_forge_test_tool("Extrude"), "the Extrude tool runs");
+    LxForgeMesh *m = smoke_forge();
+    SMOKE_CHECK(m && m->face_count == 10 && lx_forge_is_closed(m) && NEAR_EPS(smoke_forge_top(), 2, 1e-3f), "the top is pulled up a metre, the cube still whole");
+    SMOKE_CHECK(ed_forge_selection_count() == 1, "the moved face is still picked");
+}
+static void s_forge_adjust(void) {
+    ed_forge_test_adjust(2.0f);
+    LxForgeMesh *m = smoke_forge();
+    SMOKE_CHECK(m && m->face_count == 10 && NEAR_EPS(smoke_forge_top(), 3, 1e-3f), "changing the distance afterwards redoes it (no second extrude)");
+}
+/* a picture shows the frame before its step: the inspector is scrolled to Lux Forge a step ahead */
+static UiNode *find_text(UiNode *n, const char *text) {
+    if (!n) return NULL;
+    if (!strcmp(n->text, text)) return n;
+    for (UiNode *c = n->first; c; c = c->next) { UiNode *r = find_text(c, text); if (r) return r; }
+    return NULL;
+}
+static void s_forge_scroll(void) {   /* the Lux Forge section at the top of the inspector */
+    for (UiNode *n = ED.inspector ? ED.inspector->first : NULL; n; n = n->next) {
+        if (!n->scroll) continue;
+        UiNode *head = find_text(n, "Lux Forge");
+        if (head) n->scroll_pos = lx_maxf(0, head->y - n->y + n->scroll_pos - 4);
+    }
+}
+static void s_forge_shot(void) { sg_shot("forge.ppm"); }
+static void s_forge_undo(void) {
+    ed_undo();
+    SMOKE_CHECK(smoke_forge() && smoke_forge()->face_count == 10 && NEAR_EPS(smoke_forge_top(), 2, 1e-3f), "undo takes back the adjustment");
+    ed_undo();
+    SMOKE_CHECK(smoke_forge() && smoke_forge()->face_count == 6 && NEAR_EPS(smoke_forge_top(), 1, 1e-3f), "and then the extrude");
+    ed_redo();
+    SMOKE_CHECK(smoke_forge() && smoke_forge()->face_count == 10, "redo brings it back");
+}
+static void s_forge_loop(void) {
+    ed_forge_set_mode(2);
+    ed_forge_test_pick_edge_along(lx_v3(0, 1, 0));
+    SMOKE_CHECK(ed_forge_selection_count() == 1 && ed_forge_test_tool("Edge Loop"), "Edge mode: cut an edge loop");
+    LxForgeMesh *m = smoke_forge();
+    SMOKE_CHECK(m && m->face_count == 14 && lx_forge_is_closed(m), "a loop round the sides (%d faces)", m ? m->face_count : -1);
+}
+static void s_forge_blocked(void) {
+    ed_forge_set_mode(3);
+    SMOKE_CHECK(!ed_forge_test_tool("Merge"), "a tool that doesn't suit what's picked won't run");
+    ed_forge_test_pick_face_facing(lx_v3(0, 1, 0));
+    SMOKE_CHECK(ed_forge_test_tool("Delete") && smoke_forge()->face_count == 13 && !lx_forge_is_closed(smoke_forge()), "delete the top face");
+}
+static void s_forge_save(void) {
+    int faces = smoke_forge() ? smoke_forge()->face_count : -1;
+    ED.dirty = true;
+    SMOKE_CHECK(ed_save_scene(), "save the scene with a Forge Mesh");
+    ED.dirty = false;
+    SMOKE_CHECK(ed_open_scene(ED.scene_ref), "open it again");
+    LxEntity e = lx_entity_find(ED.scene, "Forge Cube");
+    LxForgeMesh *m = e ? lx_get_forge(ED.scene, e) : NULL;
+    SMOKE_CHECK(m && m->face_count == faces && m->modelled, "the modelled mesh comes back (%d faces)", m ? m->face_count : -1);
+    ed_select(e);
+}
+static void s_forge_picker(void) {
+    ed_forge_set_mode(0);
+    ed_forge_shape_picker(200, 120);
+    SMOKE_CHECK(ui_popup_open(ED.ui), "the shape picker opens");
+}
+static void s_forge_picker_shot(void) { sg_shot("forge_shapes.ppm"); }
+static void s_forge_stairs(void) {
+    ui_close_popups(ED.ui);
+    LxEntity e = ed_create("Forge Stairs");
+    LxForgeMesh *m = lx_get_forge(ED.scene, e);
+    SMOKE_CHECK(m && m->shape.shape == LX_FORGE_STAIRS && lx_forge_is_closed(m), "Create > Forge Shape makes stairs");
+    lx_entity_destroy(ED.scene, e);
+    LxEntity c = lx_entity_find(ED.scene, "Forge Cube");
+    if (c) lx_entity_destroy(ED.scene, c);
+    ED.selected = 0;
+    ed_mark_changed();
+    ed_commit();
+    ed_save_scene();
+}
+
 
 static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {2, s_mat_select, "select a material asset"},
@@ -1277,7 +1383,21 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {335, s_sg_stop, "stop"},
     {337, s_sg_stopped, "back in edit mode"},
     {339, s_create_graphs, "the content browser creates State and Animator Graphs"},
+    {341, s_forge_make, "Lux Forge: create a Forge Cube"},
+    {343, s_forge_face, "Lux Forge: Face mode, pick the top"},
+    {345, s_forge_extrude, "Lux Forge: extrude"},
+    {346, s_forge_adjust, "Lux Forge: adjust the extrude afterwards"},
+    {347, s_forge_scroll, "Lux Forge: scroll the inspector to it"},
+    {349, s_forge_shot, "Lux Forge: screenshot"},
+    {350, s_forge_undo, "Lux Forge: undo and redo"},
+    {352, s_forge_loop, "Lux Forge: edge loop"},
+    {354, s_forge_blocked, "Lux Forge: tools that don't fit, and delete"},
+    {356, s_forge_save, "Lux Forge: save and load"},
+    {358, s_forge_picker, "Lux Forge: the shape picker"},
+    {359, s_forge_picker_shot, "Lux Forge: screenshot of the shape picker"},
+    {361, s_forge_stairs, "Lux Forge: stairs from the picker"},
 };
+
 
 /* the template steps start once everything above is finished (the 4K thumbnails can take a while) */
 /* GI doesn't leak through walls on the real renderer: two rooms in a new scene, a wall much thinner than a GI cell
@@ -1624,7 +1744,9 @@ bool ed_smoke_step(int frame) {
             LX_INFO("[smoke] %s", STEPS[i].what);
             if (ED.mode == ED_MODE_EDITOR || frame >= 216) STEPS[i].fn(); /* the last steps run in the Project Manager */
         }
-    if (frame < 340 || (g_big_last && !g_big_done)) return true;
+    int last = 0;   /* the template steps start after the last step above */
+    for (size_t i = 0; i < sizeof STEPS / sizeof STEPS[0]; i++) last = lx_maxi(last, STEPS[i].frame);
+    if (frame <= last || (g_big_last && !g_big_done)) return true;
     if (g_tpl_base < 0) g_tpl_base = frame + 1;
     for (size_t i = 0; i < sizeof TPL_STEPS / sizeof TPL_STEPS[0]; i++)
         if (TPL_STEPS[i].frame == frame - g_tpl_base) {

@@ -140,6 +140,7 @@ void ed_slot_name(const char *kind, const char *value, char *out, size_t cap) {
         if (out[0] >= 'a' && out[0] <= 'z') out[0] = (char)(out[0] - 32);
         return;
     }
+    if (!strncmp(value, "forge:", 6)) { lx_strcpy(out, cap, "Lux Forge mesh"); return; }   /* made by its Forge Mesh */
     if (!strncmp(value, "name:", 5)) { lx_strcpy(out, cap, value + 5); return; }
     if (!strncmp(value, "tag:", 4)) { snprintf(out, cap, "Tag %s", value + 4); return; }
     const char *h = strchr(value, '#');

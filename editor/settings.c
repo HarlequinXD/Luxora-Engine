@@ -1260,12 +1260,13 @@ void ed_shortcuts_help(void) {
         {"Delete", "Delete selection"}, {"F2", "Rename"}, {"Ctrl+S / Ctrl+Shift+S", "Save scene / Save as"},
         {"Ctrl+N", "New scene"}, {"Ctrl+P", "Play / Stop"}, {"Ctrl+Shift+P", "Pause"}, {"Ctrl+Alt+P", "Step one frame"},
         {"Ctrl+B / Ctrl+Shift+B", "Build / Build Settings"}, {"Ctrl+Shift+R", "Build and Run"}, {"Esc", "Deselect / close menus"},
-        {"F1", "This window"}};
+        {"1 / 2 / 3 / 4", "Lux Forge: Object / Vertex / Edge / Face mode"}, {"Shift + drag the arrows", "Lux Forge: extrude, then move"},
+        {"Ctrl+A", "Lux Forge: pick all points, edges or faces"}, {"F1", "This window"}};
     UiNode *list = ui_box(ui, body, UI_COL);
     list->grow = 1;
     list->scroll = true;
     list->gap = 2;
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) {
         UiNode *row = ui_box(ui, list, UI_ROW);
         row->h = 24;
         row->gap = 10;

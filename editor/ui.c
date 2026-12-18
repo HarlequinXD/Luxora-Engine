@@ -1326,7 +1326,24 @@ static void measure(UiCtx *ui, UiNode *n, float *ow, float *oh) {
             if (n->dir == UI_ROW && !n->wrap) w += S(ui, n->gap) * (float)(count - 1);
             else h += S(ui, n->gap) * (float)(count - 1);
         }
-        if (n->scroll || n->wrap) { if (n->dir == UI_COL || n->wrap) h = lx_minf(h, S(ui, 60)); }
+        if (n->wrap && !n->scroll && n->dir == UI_ROW && n->cw > 0) {
+            /* a grid of tiles that doesn't scroll: as tall as its rows are at the width it had last time
+             * (like a wrapped label), so nothing after it covers its lower rows */
+            float room = n->cw - pw, gap = S(ui, n->gap), cx = 0, row = 0, top = 0;
+            w = 0;
+            for (UiNode *c = n->first; c; c = c->next) {
+                if (c->hidden) continue;
+                float cw, chh;
+                measure(ui, c, &cw, &chh);
+                if (c->w > 0) cw = S(ui, c->w);
+                if (c->h > 0) chh = S(ui, c->h);
+                if (cx > 0 && cx + cw > room) { top += row + gap; cx = 0; row = 0; }
+                cx += cw + gap;
+                row = lx_maxf(row, chh);
+                w = lx_maxf(w, cw);
+            }
+            h = top + row;
+        } else if (n->scroll || n->wrap) { if (n->dir == UI_COL || n->wrap) h = lx_minf(h, S(ui, 60)); }
         break;
     }
     }

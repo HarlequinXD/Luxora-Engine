@@ -59,6 +59,10 @@ LxMesh *lx_asset_mesh(const char *ref) {
         LxMesh *tm = lx_terrain_mesh_ref(ref);
         return tm ? tm : lx_asset_mesh("builtin:cube");
     }
+    if (!strncmp(ref, "forge:", 6)) {   /* a Forge Mesh's faces: owned by it */
+        LxMesh *fm = lx_forge_mesh_ref(ref);
+        return fm ? fm : lx_asset_mesh("builtin:cube");
+    }
     if (strchr(ref, '#')) {   /* a part of an imported model: owned by the model */
         LxMesh *part = lx_model_mesh_ref(ref);
         return part ? part : lx_asset_mesh("builtin:cube");

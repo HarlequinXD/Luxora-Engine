@@ -706,6 +706,11 @@ LxEntity ed_create(const char *what) {
             e = lx_spawn_primitive(s, (LxPrimitive)i, prims[i], lx_v3(at.x, i == 2 ? 0 : (i >= 3 ? 1.0f : 0.5f), at.z));
         }
     if (!e && !strcmp(what, "Terrain")) e = ed_terrain_create();
+    for (int k = 0; k < LX_FORGE_SHAPE_COUNT && !e; k++) {   /* "Forge Cube", "Forge Stairs", ... */
+        char name[48];
+        snprintf(name, sizeof name, k == LX_FORGE_CUBE ? "%s" : "Forge %s", lx_forge_shape_name((LxForgeShape)k));
+        if (!strcmp(what, name)) e = lx_spawn_forge(s, (LxForgeShape)k, NULL, lx_v3(at.x, 0, at.z));
+    }
     if (!e && !strcmp(what, "Physics Cube")) {
         e = lx_spawn_primitive(s, LX_PRIM_CUBE, "Physics Cube", lx_v3(at.x, 2.5f, at.z));
         lx_add_rigidbody(s, e);
@@ -896,6 +901,7 @@ static void m_rename(UiNode *n) { LX_UNUSED(n); ed_rename_dialog(ED.selected); }
 static void m_focus(UiNode *n) { LX_UNUSED(n); ed_focus_selected(); }
 static void m_deselect(UiNode *n) { LX_UNUSED(n); ed_select(0); }
 static void m_create(UiNode *n) { ed_create(n->text); }
+static void m_forge_shapes(UiNode *n) { ed_forge_shape_picker_soon(n->x + n->cw / 2, n->y); }
 static void m_play(UiNode *n) { LX_UNUSED(n); if (ED.play == ED_EDIT) ed_play(); else ed_stop(); }
 static void m_pause(UiNode *n) { LX_UNUSED(n); ed_pause(); }
 static void m_step(UiNode *n) { LX_UNUSED(n); ed_step(); }
@@ -968,6 +974,8 @@ static void create_items(UiNode *p) {
     item(p, "Baked Lighting Volume", NULL, UI_ICON_GRID, m_create);
     ui_menu_separator(ED.ui, p);
     item(p, "Terrain", NULL, UI_ICON_TERRAIN, m_create);
+    item(p, "Forge Cube", NULL, UI_ICON_CUBE, m_create);
+    item(p, "Forge Shape...", NULL, UI_ICON_TILES, m_forge_shapes);
     ui_menu_separator(ED.ui, p);
     item(p, "Character", NULL, UI_ICON_CHARACTER, m_create);
     item(p, "Physics Cube", NULL, UI_ICON_RIGIDBODY, m_create);
@@ -1217,6 +1225,7 @@ void ed_shortcuts(void) {
         if (lx_key_pressed(LX_KEY_B)) { if (lx_key_down(LX_KEY_SHIFT)) ed_build_settings(); else ed_build(ED.project.build.target, false); }
         return;
     }
+    if (ed_forge_keys()) return;   /* Lux Forge: 1-4 modes, Esc, Ctrl+A, Delete on faces */
     bool ctrl = lx_key_down(LX_KEY_CTRL), shift = lx_key_down(LX_KEY_SHIFT), alt = lx_key_down(LX_KEY_ALT);
     bool looking = lx_mouse_down(LX_MOUSE_RIGHT);
     if (ctrl) {
@@ -1293,6 +1302,7 @@ void ed_update(float dt) {
     } else {
         lx_scene_update_transforms(ED.scene);
         ed_terrain_frame();
+        ed_forge_frame();
     }
     if (ED.play != ED_EDIT) {   /* the game asked to change scene or quit: in the editor, Quit stops playing */
         char next[LX_REF_MAX];

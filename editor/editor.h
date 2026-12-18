@@ -275,6 +275,32 @@ void ed_terrain_draw(UiCtx *ui);
 void ed_terrain_frame(void);
 LxEntity ed_terrain_create(void);
 void ed_terrain_unique_folder(const char *base, char *out, size_t cap);
+/* forge_tools.c: Lux Forge - modelling Forge Meshes in the Scene view (Object, Vertex, Edge and Face modes) */
+bool ed_forge_editing(void);              /* a Forge Mesh is picked and its points, edges or faces are being edited */
+int ed_forge_mode(void);                  /* 0 Object, 1 Vertex, 2 Edge, 3 Face */
+void ed_forge_set_mode(int mode);
+void ed_forge_frame(void);
+void ed_forge_viewport(LxRay ray, bool hot, bool inside);
+void ed_forge_draw(UiCtx *ui);
+bool ed_forge_keys(void);                 /* true: Lux Forge used the key */
+void ed_forge_section(UiNode *sec, LxEntity e);
+LxEntity ed_forge_create(LxForgeShape shape);
+void ed_forge_shape_picker(float x, float y);
+void ed_forge_shape_picker_soon(float x, float y);   /* from a menu item: opens once the menu has closed */
+int ed_forge_selection_count(void);       /* smoke test helpers */
+void ed_forge_test_pick_face_facing(LxVec3 normal);
+bool ed_forge_test_tool(const char *name);
+void ed_forge_test_adjust(float distance);
+void ed_forge_test_pick_edge_along(LxVec3 dir);
+/* viewport.c: the move / rotate / scale gizmo, for tools that move things other than objects */
+int ed_gizmo_pick(LxVec3 centre, const LxVec3 axes[3]);    /* -1 none, 0..2 an axis, 3 the middle */
+void ed_gizmo_draw(UiCtx *ui, LxVec3 centre, const LxVec3 axes[3], int active);
+float ed_gizmo_size(LxVec3 centre);
+float ed_axis_param(LxVec3 origin, LxVec3 axis, LxRay r);
+bool ed_ray_plane(LxRay r, LxVec3 p0, LxVec3 n, LxVec3 *hit);
+LxVec3 ed_view_forward(void);
+LxVec3 ed_view_eye(void);
+LxRay ed_mouse_ray(void);
 void ed_avatar_window(const char *ref);
 void ed_avatar_refresh_dots(void);
 void ed_remember_scene(void);           /* editor.c: reopen this scene next time */   /* panels.c: write edited materials */

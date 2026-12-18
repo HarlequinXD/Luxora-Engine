@@ -1771,6 +1771,290 @@ static LxEntity chunk_entity(LxScene *s, int cx, int cz) {
             return lx_entity_make((uint32_t)i, s->entities[i].generation & ((1u << (32 - LX_INDEX_BITS)) - 1u));
     return 0;
 }
+
+/* ---------------- Lux Forge ---------------- */
+int lx_forge_triangulate(const LxForgeMesh *m, int face, int *out);   /* src/forge */
+static float forge_volume(const LxForgeMesh *m) {
+    float v = 0;
+    int tri[3 * 256];
+    for (int f = 0; f < m->face_count; f++) {
+        if (m->faces[f].count > 258) continue;
+        int t = lx_forge_triangulate(m, f, tri);
+        const int *c = &m->corners[m->faces[f].first];
+        for (int k = 0; k < t; k++) {
+            LxVec3 a = m->points[c[tri[k * 3]]], b = m->points[c[tri[k * 3 + 1]]], d = m->points[c[tri[k * 3 + 2]]];
+            v += lx_dot3(a, lx_cross3(b, d)) / 6.0f;
+        }
+    }
+    return v;
+}
+static int forge_face_with(const LxForgeMesh *m, LxVec3 normal) {
+    for (int f = 0; f < m->face_count; f++)
+        if (lx_dot3(lx_forge_face_normal(m, f), normal) > 0.99f) return f;
+    return -1;
+}
+static LxForgeMesh *forge_new_cube(LxForgeMesh *m) {
+    memset(m, 0, sizeof *m);
+    LxForgeShapeDesc d;
+    lx_forge_shape_defaults(&d, LX_FORGE_CUBE);
+    lx_forge_make_shape(m, &d);
+    return m;
+}
+static void forge_free(LxForgeMesh *m) { lx_free(m->points); lx_free(m->corners); lx_free(m->faces); memset(m, 0, sizeof *m); }
+static int forge_top_points(const LxForgeMesh *m, float y, int *out) {
+    int n = 0;
+    for (int i = 0; i < m->point_count; i++) if (NEAR(m->points[i].y, y, 1e-4f)) out[n++] = i;
+    return n;
+}
+
+static void test_forge(void) {
+    LxForgeMesh m;
+    /* every shape is solid and faces out */
+    for (int sh = 0; sh < LX_FORGE_SHAPE_COUNT; sh++) {
+        memset(&m, 0, sizeof m);
+        LxForgeShapeDesc d;
+        lx_forge_shape_defaults(&d, (LxForgeShape)sh);
+        lx_forge_make_shape(&m, &d);
+        bool open = sh == LX_FORGE_PLANE;
+        CHECK(m.face_count > 0 && lx_forge_triangle_count(&m) > 0, "%s has faces", lx_forge_shape_name((LxForgeShape)sh));
+        if (!open) {
+            CHECK(lx_forge_is_closed(&m), "%s is watertight", lx_forge_shape_name((LxForgeShape)sh));
+            CHECK(forge_volume(&m) > 0, "%s faces outwards (volume %g)", lx_forge_shape_name((LxForgeShape)sh), forge_volume(&m));
+        }
+        LxAabb b = lx_forge_bounds(&m);
+        CHECK(NEAR(b.min.y, 0, 1e-4f), "%s stands on its pivot (%g)", lx_forge_shape_name((LxForgeShape)sh), b.min.y);
+        CHECK(!m.modelled, "a new shape isn't marked as modelled");
+        forge_free(&m);
+    }
+    { /* stairs: as tall and deep as asked, with that many treads facing up */
+        LxForgeShapeDesc d;
+        memset(&m, 0, sizeof m);
+        lx_forge_shape_defaults(&d, LX_FORGE_STAIRS);
+        d.steps = 5;
+        lx_forge_make_shape(&m, &d);
+        int up = 0;
+        for (int f = 0; f < m.face_count; f++) up += lx_forge_face_normal(&m, f).y > 0.99f;
+        CHECK(up == 5, "five treads (%d)", up);
+        LxAabb b = lx_forge_bounds(&m);
+        CHECK(NEAR(b.max.y, d.size.y, 1e-4f) && NEAR(b.max.z - b.min.z, d.size.z, 1e-4f), "stairs fill their size");
+        forge_free(&m);
+    }
+
+    /* extrude the top of a cube */
+    forge_new_cube(&m);
+    int top = forge_face_with(&m, lx_v3(0, 1, 0));
+    CHECK(lx_forge_extrude_faces(&m, &top, 1, 0.5f, false) == 1, "extrude a face");
+    CHECK(m.face_count == 10 && lx_forge_is_closed(&m), "extruding adds four sides and stays watertight (%d faces)", m.face_count);
+    CHECK(NEAR(forge_volume(&m), 1.5f, 1e-4f), "a cube made half as tall again (%g)", forge_volume(&m));
+    CHECK(NEAR(lx_forge_face_center(&m, top).y, 1.5f, 1e-4f), "the face keeps its number and moves out");
+    CHECK(m.modelled, "modelling marks the mesh");
+    /* zero distance then moving the face: what dragging with Shift does in the editor */
+    CHECK(lx_forge_extrude_faces(&m, &top, 1, 0, false) == 1, "extrude by nothing");
+    int pts[16], np = forge_top_points(&m, 1.5f, pts);
+    CHECK(np >= 4, "the new top points are there (%d)", np);
+    int cap_pts[4];
+    for (int i = 0; i < 4; i++) cap_pts[i] = m.corners[m.faces[top].first + i];
+    lx_forge_move_points(&m, cap_pts, 4, lx_v3(0, 1, 0));
+    CHECK(lx_forge_is_closed(&m) && NEAR(forge_volume(&m), 2.5f, 1e-4f), "then dragged up a metre (%g)", forge_volume(&m));
+    forge_free(&m);
+
+    /* two faces side by side, together and one by one */
+    forge_new_cube(&m);
+    LxForgeEdge vert = {-1, -1};
+    { /* an edge loop around the middle (across a vertical edge) */
+        LxForgeEdge all[64];
+        int ne = lx_forge_edges(&m, all, 64);
+        for (int i = 0; i < ne; i++)
+            if (!NEAR(m.points[all[i].a].y, m.points[all[i].b].y, 1e-4f)) { vert = all[i]; break; }
+    }
+    CHECK(lx_forge_insert_edge_loop(&m, vert, 0.5f) == 4, "an edge loop cuts round four sides");
+    CHECK(m.face_count == 10 && lx_forge_is_closed(&m) && NEAR(forge_volume(&m), 1, 1e-4f), "and the cube is still whole (%d faces)", m.face_count);
+    int px = -1, two[2], nt = 0;
+    for (int f = 0; f < m.face_count && nt < 2; f++)
+        if (lx_forge_face_normal(&m, f).x > 0.99f) two[nt++] = f;
+    CHECK(nt == 2, "the +X side is now two faces");
+    LxForgeMesh g;
+    memset(&g, 0, sizeof g);
+    lx_forge_copy(&g, &m);
+    CHECK(lx_forge_extrude_faces(&g, two, 2, 1, false) == 2 && lx_forge_is_closed(&g) && NEAR(forge_volume(&g), 2, 1e-3f),
+          "extruded together: one block (%g)", forge_volume(&g));
+    forge_free(&g);
+    lx_forge_copy(&g, &m);
+    CHECK(lx_forge_extrude_faces(&g, two, 2, 1, true) == 2 && lx_forge_is_closed(&g) && NEAR(forge_volume(&g), 2, 1e-3f),
+          "extruded one by one: two blocks, still watertight (%d faces)", g.face_count);
+    forge_free(&g);
+    LX_UNUSED(px);
+    forge_free(&m);
+
+    /* delete a face, then fill the hole */
+    forge_new_cube(&m);
+    top = forge_face_with(&m, lx_v3(0, 1, 0));
+    LxForgeEdge e0 = {m.corners[m.faces[top].first], m.corners[m.faces[top].first + 1]};
+    CHECK(lx_forge_delete_faces(&m, &top, 1) == 1 && m.face_count == 5 && !lx_forge_is_closed(&m), "delete a face: an open box");
+    CHECK(m.point_count == 8, "its corners are still used by the sides");
+    CHECK(lx_forge_fill_hole(&m, &e0, 1) == 1 && lx_forge_is_closed(&m) && NEAR(forge_volume(&m), 1, 1e-4f), "fill the hole");
+    forge_free(&m);
+
+    /* bevel */
+    forge_new_cube(&m);
+    LxForgeEdge all[64];
+    int ne = lx_forge_edges(&m, all, 64);
+    CHECK(ne == 12, "a cube has twelve edges (%d)", ne);
+    LxForgeEdge e1 = all[0];
+    CHECK(lx_forge_bevel_edges(&m, &e1, 1, 0.2f) == 1, "bevel an edge");
+    CHECK(m.face_count == 7 && lx_forge_is_closed(&m), "a bevel adds one face and stays watertight (%d)", m.face_count);
+    CHECK(NEAR(forge_volume(&m), 1 - 0.02f, 1e-4f), "it cuts off the corner (%g)", forge_volume(&m));
+    forge_free(&m);
+    forge_new_cube(&m);
+    top = forge_face_with(&m, lx_v3(0, 1, 0));
+    LxForgeEdge ring4[4];
+    for (int i = 0; i < 4; i++) { ring4[i].a = m.corners[m.faces[top].first + i]; ring4[i].b = m.corners[m.faces[top].first + (i + 1) % 4]; }
+    int bev = lx_forge_bevel_edges(&m, ring4, 4, 0.1f);
+    CHECK(bev == 4 && lx_forge_is_closed(&m), "bevel all four top edges: still watertight (%d bevelled, %d faces)", bev, m.face_count);
+    CHECK(forge_volume(&m) < 1 && forge_volume(&m) > 0.95f, "less of it, but most (%g)", forge_volume(&m));
+    forge_free(&m);
+
+    /* subdivide, then merge back */
+    forge_new_cube(&m);
+    top = forge_face_with(&m, lx_v3(0, 1, 0));
+    CHECK(lx_forge_subdivide_faces(&m, &top, 1) == 1 && m.face_count == 9 && lx_forge_is_closed(&m), "subdivide a face into four (%d)", m.face_count);
+    int ups[4], nu = 0;
+    for (int f = 0; f < m.face_count; f++) if (lx_forge_face_normal(&m, f).y > 0.99f && nu < 4) ups[nu++] = f;
+    CHECK(nu == 4 && lx_forge_merge_faces(&m, ups, 4) == 4 && m.face_count == 6 && lx_forge_is_closed(&m), "merge them back into one (%d)", m.face_count);
+    CHECK(NEAR(forge_volume(&m), 1, 1e-4f), "same box");
+    forge_free(&m);
+
+    /* connect, triangulate, flip, mirror, collapse */
+    forge_new_cube(&m);
+    top = forge_face_with(&m, lx_v3(0, 1, 0));
+    const int *tc = &m.corners[m.faces[top].first];
+    LxForgeEdge opp[2] = {{tc[0], tc[1]}, {tc[2], tc[3]}};
+    CHECK(lx_forge_connect_edges(&m, opp, 2) == 1 && m.face_count == 7 && lx_forge_is_closed(&m), "connect two edges across a face");
+    int every[64];
+    for (int f = 0; f < m.face_count; f++) every[f] = f;
+    int fc0 = m.face_count;
+    lx_forge_triangulate_faces(&m, every, fc0);
+    bool tris = true;
+    for (int f = 0; f < m.face_count; f++) tris &= m.faces[f].count == 3;
+    CHECK(tris && lx_forge_is_closed(&m) && NEAR(forge_volume(&m), 1, 1e-4f), "triangulate everything (%d triangles)", m.face_count);
+    for (int f = 0; f < m.face_count; f++) every[f] = f;
+    lx_forge_flip_faces(&m, every, m.face_count);
+    CHECK(forge_volume(&m) < 0, "flipped inside out");
+    lx_forge_flip_faces(&m, every, m.face_count);
+    lx_forge_mirror(&m, LX_FORGE_X);
+    CHECK(forge_volume(&m) > 0 && lx_forge_is_closed(&m), "mirroring keeps it facing out");
+    forge_free(&m);
+    forge_new_cube(&m);
+    np = forge_top_points(&m, 1, pts);
+    CHECK(lx_forge_collapse_points(&m, pts, np) == 3 && m.point_count == 5 && m.face_count == 5 && lx_forge_is_closed(&m),
+          "collapse the top into one point: a pyramid (%d points, %d faces)", m.point_count, m.face_count);
+    CHECK(NEAR(forge_volume(&m), 1.0f / 3.0f, 1e-4f), "a pyramid's volume (%g)", forge_volume(&m));
+    forge_free(&m);
+
+    /* open edges: pull one out, bridge a gap */
+    memset(&m, 0, sizeof m);
+    {
+        LxForgeShapeDesc d;
+        lx_forge_shape_defaults(&d, LX_FORGE_PLANE);
+        d.segments = 1;
+        lx_forge_make_shape(&m, &d);
+    }
+    LxForgeEdge border = {m.corners[0], m.corners[1]}, made;
+    CHECK(lx_forge_extrude_edges(&m, &border, 1, 1, &made) == 1 && m.face_count == 2, "pull an open edge out into a face");
+    CHECK(lx_forge_edge_faces(&m, border, NULL, 0) == 2 && lx_forge_edge_faces(&m, made, NULL, 0) == 1, "it joins on, its new edge is open");
+    CHECK(lx_dot3(lx_forge_face_normal(&m, 0), lx_forge_face_normal(&m, 1)) > 0.99f, "and lies flat beside it");
+    forge_free(&m);
+    memset(&m, 0, sizeof m);
+    {
+        int a[4] = {lx_forge_add_point(&m, lx_v3(0, 0, 0)), lx_forge_add_point(&m, lx_v3(0, 0, 1)), lx_forge_add_point(&m, lx_v3(1, 0, 1)), lx_forge_add_point(&m, lx_v3(1, 0, 0))};
+        int b[4] = {lx_forge_add_point(&m, lx_v3(2, 0, 0)), lx_forge_add_point(&m, lx_v3(2, 0, 1)), lx_forge_add_point(&m, lx_v3(3, 0, 1)), lx_forge_add_point(&m, lx_v3(3, 0, 0))};
+        lx_forge_add_face(&m, a, 4, 0);
+        lx_forge_add_face(&m, b, 4, 0);
+        LxForgeEdge ea = {a[2], a[3]}, eb = {b[0], b[1]};
+        CHECK(lx_forge_bridge_edges(&m, ea, eb) == 1 && m.face_count == 3, "bridge the gap between two faces");
+        CHECK(lx_forge_edge_faces(&m, ea, NULL, 0) == 2 && lx_forge_edge_faces(&m, eb, NULL, 0) == 2, "both edges are joined");
+        CHECK(lx_forge_face_normal(&m, 2).y > 0.99f, "the bridge faces the same way");
+        int weld[2] = {a[0], b[0]};
+        CHECK(lx_forge_weld_points(&m, weld, 2, 0.5f) == 0, "points further apart than the weld distance stay apart");
+    }
+    forge_free(&m);
+
+    /* in a scene: saved, loaded, copied, drawn by slot, hit by rays */
+    LxScene *s = lx_scene_create("forge");
+    LxEntity e = lx_spawn_forge(s, LX_FORGE_CUBE, NULL, lx_v3(0, 0, 0));
+    LxForgeMesh *fm = lx_get_forge(s, e);
+    CHECK(fm && !strcmp(lx_entity_name(s, e), "Forge Cube"), "spawn a Forge Cube");
+    CHECK(lx_get_mesh(s, e) && !strncmp(lx_get_mesh(s, e)->mesh, "forge:", 6), "it draws through its Mesh Renderer");
+    LxMesh *mesh = lx_asset_mesh(lx_get_mesh(s, e)->mesh);
+    CHECK(mesh && lx_mesh_triangle_count(mesh) == 12, "twelve triangles (%d)", mesh ? lx_mesh_triangle_count(mesh) : -1);
+    CHECK(lx_get_collider(s, e) && lx_get_collider(s, e)->shape == LX_COLLIDER_MESH, "with a mesh collider");
+    lx_scene_update_transforms(s);
+    float dist = 0;
+    LxEntity hit = lx_scene_raycast(s, (LxRay){{0, 5, 0}, {0, -1, 0}}, 100, &dist);
+    CHECK(hit == e && NEAR(dist, 4, 1e-3f), "a ray hits its top (%g)", dist);
+    top = forge_face_with(fm, lx_v3(0, 1, 0));
+    lx_forge_extrude_faces(fm, &top, 1, 1, false);
+    lx_forge_changed(s, e);
+    hit = lx_scene_raycast(s, (LxRay){{0, 5, 0}, {0, -1, 0}}, 100, &dist);
+    CHECK(hit == e && NEAR(dist, 3, 1e-3f), "and after modelling, its new top (%g)", dist);
+    /* a second material on one face: drawn as a part */
+    lx_strcpy(fm->materials[1], LX_REF_MAX, "Materials/Brick.lxmat");
+    lx_forge_set_material(fm, &top, 1, 1);
+    lx_forge_set_uv(fm, &top, 1, lx_v2(2, 2), lx_v2(0.5f, 0), 45);
+    lx_forge_changed(s, e);
+    LxEntity part = 0;
+    for (LxEntity c = lx_entity_first_child(s, e); c; c = lx_entity_next_sibling(s, c))
+        if (lx_entity_generated(s, c)) part = c;
+    CHECK(part && lx_get_mesh(s, part) && !strcmp(lx_get_mesh(s, part)->material, "Materials/Brick.lxmat"), "slot 1 is drawn by a part with its material");
+    CHECK(lx_mesh_triangle_count(lx_asset_mesh(lx_get_mesh(s, part)->mesh)) == 2 && lx_mesh_triangle_count(lx_asset_mesh(lx_get_mesh(s, e)->mesh)) == 18,
+          "the face moved from the object's mesh to the part");
+    /* a face with many sides, which is saved over several lines */
+    LxEntity cyl = lx_entity_create(s, "Round");
+    LxForgeMesh *cm = lx_add_forge(s, cyl, LX_FORGE_CYLINDER);
+    LxForgeShapeDesc cd = cm->shape;
+    cd.segments = 100;
+    lx_forge_make_shape(cm, &cd);
+    char *text = lx_scene_serialize(s);
+    CHECK(strstr(text, "forge.f+ =") != NULL, "a 100-sided face goes on more than one line");
+    CHECK(!strstr(text, "Forge Part"), "parts aren't saved");
+    LxScene *s2 = lx_scene_deserialize(text);
+    LxEntity e2 = lx_entity_find(s2, "Forge Cube"), c2 = lx_entity_find(s2, "Round");
+    LxForgeMesh *f2 = lx_get_forge(s2, e2), *cm2 = lx_get_forge(s2, c2);
+    CHECK(f2 && f2->point_count == fm->point_count && f2->face_count == fm->face_count && f2->material_count == 2, "loads back the same");
+    bool same = f2 && f2->corner_count == fm->corner_count;
+    for (int i = 0; same && i < fm->point_count; i++) same = VNEAR3(f2->points[i], fm->points[i].x, fm->points[i].y, fm->points[i].z, 1e-5f);
+    for (int f = 0; same && f < fm->face_count; f++)
+        same = f2->faces[f].count == fm->faces[f].count && f2->faces[f].material == fm->faces[f].material &&
+               !memcmp(&f2->corners[f2->faces[f].first], &fm->corners[fm->faces[f].first], sizeof(int) * (size_t)fm->faces[f].count);
+    CHECK(same, "points and faces survive");
+    CHECK(f2 && NEAR(f2->faces[top].uv_scale.x, 2, 1e-5f) && NEAR(f2->faces[top].uv_rotation, 45, 1e-4f) && !strcmp(f2->materials[1], "Materials/Brick.lxmat"),
+          "a face's texture settings and the slot's material survive");
+    CHECK(f2 && f2->modelled && cm2 && !cm2->modelled && cm2->shape.segments == 100, "what it was made as survives");
+    CHECK(cm2 && lx_forge_is_closed(cm2) && cm2->face_count == 102, "the 100-sided cylinder comes back whole (%d)", cm2 ? cm2->face_count : -1);
+    lx_free(text);
+    lx_forge_changed(s2, 0);
+    CHECK(lx_get_mesh(s2, e2) && lx_get_mesh(s2, e2)->mesh[0] && lx_mesh_triangle_count(lx_asset_mesh(lx_get_mesh(s2, e2)->mesh)) == 18,
+          "and draws again after loading");
+    lx_scene_destroy(s2);
+    /* a copy has its own points */
+    LxEntity dup = lx_entity_duplicate(s, e);
+    LxForgeMesh *fd = lx_get_forge(s, dup);
+    CHECK(fd && fd != fm && fd->points != fm->points && fd->uid != fm->uid && fd->face_count == fm->face_count, "a copy has its own mesh");
+    fd->points[0].x += 5;
+    CHECK(!NEAR(fd->points[0].x, fm->points[0].x, 1e-3f), "changing the copy leaves the original");
+    lx_forge_changed(s, 0);
+    int kids = 0;
+    for (LxEntity c = lx_entity_first_child(s, dup); c; c = lx_entity_next_sibling(s, c)) kids++;
+    CHECK(kids == 1, "the copy has its own part (%d)", kids);
+    /* removing the component takes its parts */
+    lx_remove_component(s, dup, LX_COMP_FORGE);
+    kids = 0;
+    for (LxEntity c = lx_entity_first_child(s, dup); c; c = lx_entity_next_sibling(s, c)) kids++;
+    CHECK(!lx_get_forge(s, dup) && kids == 0, "removing a Forge Mesh removes its parts");
+    lx_scene_destroy(s);
+    lx_forge_shutdown();
+}
+
 static void test_terrain(void) {
     printf("terrain\n");
     char dir[LX_PATH_MAX];
@@ -4249,6 +4533,7 @@ int main(void) {
     RUN(test_lightmapper);
     RUN(test_sky);
     RUN(test_terrain);
+    RUN(test_forge);
     RUN(test_bake_volumes);
     RUN(test_gi_sky_calibration);
     RUN(test_acoustics);

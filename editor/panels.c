@@ -48,6 +48,7 @@ UiIcon ed_icon_for_entity(LxScene *s, LxEntity e) {
     if (c & LX_COMP_REFLECTION_PROBE) return UI_ICON_PROBE;
     if (c & LX_COMP_BAKE_VOLUME) return UI_ICON_GRID;
     if (c & LX_COMP_TERRAIN) return UI_ICON_TERRAIN;
+    if (c & LX_COMP_FORGE) return UI_ICON_CUBE;
     if (c & LX_COMP_MESH) {
         const char *m = lx_get_mesh(s, e)->mesh;
         if (strstr(m, "sphere")) return UI_ICON_SPHERE;
@@ -632,6 +633,14 @@ static void add_component(UiNode *n) {
     case LX_COMP_CHARACTER: lx_add_character(s, e); break;
     case LX_COMP_ANIMATOR: lx_add_animator(s, e, ""); break;
     case LX_COMP_STATE_GRAPH: lx_add_state_graph(s, e, ""); break;
+    case LX_COMP_FORGE: {   /* a Forge Cube in its place, keeping the Mesh Renderer's material */
+        char mat[LX_REF_MAX] = "builtin:default";
+        LxMeshRenderer *mr = lx_get_mesh(s, e);
+        if (mr) lx_strcpy(mat, sizeof mat, mr->material);
+        lx_add_forge(s, e, LX_FORGE_CUBE);
+        if ((mr = lx_get_mesh(s, e))) lx_strcpy(mr->material, sizeof mr->material, mat);
+        break;
+    }
     case LX_COMP_TERRAIN: {
         char folder[LX_REF_MAX];
         ed_terrain_unique_folder(lx_entity_name(s, e)[0] ? lx_entity_name(s, e) : "Terrain", folder, sizeof folder);
@@ -655,7 +664,8 @@ static void add_component_menu(UiNode *b) {
         {LX_COMP_REFLECTION_PROBE, "Reflection Probe", UI_ICON_PROBE}, {LX_COMP_COLLIDER, "Collider", UI_ICON_COLLIDER},
         {LX_COMP_RIGIDBODY, "Rigidbody", UI_ICON_RIGIDBODY}, {LX_COMP_CHARACTER, "Character Controller", UI_ICON_CHARACTER},
         {LX_COMP_ANIMATOR, "Animator", UI_ICON_ANIMATOR}, {LX_COMP_STATE_GRAPH, "State Graph", UI_ICON_GRAPH},
-        {LX_COMP_BAKE_VOLUME, "Baked Lighting Volume", UI_ICON_GRID}, {LX_COMP_TERRAIN, "Terrain", UI_ICON_TERRAIN}};
+        {LX_COMP_BAKE_VOLUME, "Baked Lighting Volume", UI_ICON_GRID}, {LX_COMP_TERRAIN, "Terrain", UI_ICON_TERRAIN},
+        {LX_COMP_FORGE, "Forge Mesh (Lux Forge)", UI_ICON_CUBE}};
     for (int i = 0; i < (int)(sizeof comps / sizeof comps[0]); i++) {
         UiNode *it = ui_menu_item(ED.ui, p, comps[i].name, NULL, add_component);
         it->icon = comps[i].icon;
@@ -793,7 +803,11 @@ static void build_entity_inspector(UiNode *body) {
     }
     if (d->comps & LX_COMP_MESH) {
         sec = comp_section(body, UI_ICON_MESH, "Mesh Renderer", &g_open_mesh, LX_COMP_MESH);
-        asset_field(sec, "Mesh", d->mesh.mesh, sizeof d->mesh.mesh, "mesh");
+        UiNode *mesh_slot = asset_field(sec, "Mesh", d->mesh.mesh, sizeof d->mesh.mesh, "mesh");
+        if (d->comps & LX_COMP_FORGE) {   /* safeguard: the Forge Mesh makes this mesh; shown, faded and saying so */
+            mesh_slot->disabled = true;
+            lx_strcpy(mesh_slot->tooltip, sizeof mesh_slot->tooltip, "Made by this object's Forge Mesh - model it in the Lux Forge section below");
+        }
         asset_field(sec, "Material", d->mesh.material, sizeof d->mesh.material, "material");
         bool_row(sec, "Cast Shadows", &d->mesh.cast_shadows);
         const char *why = NULL;
@@ -997,6 +1011,11 @@ static void build_entity_inspector(UiNode *body) {
         hint->font = UI_FONT_SMALL;
         hint->fg = t->text_dim;
         hint->wrap = true;
+    }
+    if (d->comps & LX_COMP_FORGE) {
+        static bool g_open_forge = true;
+        sec = comp_section(body, UI_ICON_CUBE, "Lux Forge", &g_open_forge, LX_COMP_FORGE);
+        ed_forge_section(sec, e);
     }
     if (d->comps & LX_COMP_TERRAIN) {
         static bool g_open_terrain = true;

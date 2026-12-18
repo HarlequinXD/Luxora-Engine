@@ -153,6 +153,7 @@ static void write_entity(LxStrBuf *sb, const LxScene *s, LxEntity e, int id_of_p
         }
         lx_sb_printf(sb, "terrain.active_edit = %d\n", t->active_edit_layer);
     }
+    if ((d->comps & LX_COMP_FORGE) && d->forge) lx_forge_write(sb, d->forge);
     for (LxEntity c = d->first_child; c; c = lx_entity_next_sibling(s, c)) write_entity(sb, s, c, id, next_id, false);
 }
 
@@ -498,6 +499,12 @@ static LxEntity deserialize_into(LxScene *s, const char *text, LxEntity attach) 
                 if (strstr(f, ".name")) lx_strcpy(E->name, sizeof E->name, v);
                 else { int vis = 1; sscanf(v, "%d %f", &vis, &E->strength); E->visible = vis != 0; }
             }
+        } else if (!strncmp(k, "forge.", 6)) {
+            LxForgeMesh *fm = lx_forge_component_ensure(s, cur_e);
+            if (fm) lx_forge_read(fm, k + 6, v);
+            /* the file names the mesh this Forge Mesh drew when it was saved: point it at this one's now */
+            LxEntityData *fd = lx_entity_data(s, cur_e);
+            if (fm && fd && !strncmp(fd->mesh.mesh, "forge:", 6)) snprintf(fd->mesh.mesh, sizeof fd->mesh.mesh, "forge:%u/0", fm->uid);
         } else if (!strncmp(k, "volume.", 7)) {
             const char *f = k + 7;
             LxBakeVolume *bv = lx_add_bake_volume(s, cur_e);

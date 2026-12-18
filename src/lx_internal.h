@@ -339,11 +339,24 @@ typedef struct LxEntityData {
     float lm_st[3];           /* its tile in the atlas: size, x, y (0..1) */
     int16_t vol_index;        /* Baked Lighting Volume: its baked probes (vol<i>.lxlv), -1 = not baked */
     LxTerrainComponent *terrain;   /* Terrain component (heap) */
+    LxForgeMesh *forge;            /* Forge Mesh component (heap, with its arrays) */
     uint8_t generated;        /* made by the engine at run time, never saved or shown in the hierarchy: LX_GEN_* */
 } LxEntityData;
 #define LX_GEN_TERRAIN_CHUNK 1
 #define LX_GEN_GRASS 2
 #define LX_GEN_SCATTER 3
+#define LX_GEN_FORGE_PART 4   /* a Forge Mesh's faces in material slots 1.. */
+
+/* ---------- Lux Forge (src/forge/forge.c) ---------- */
+struct LxStrBuf;
+void lx_forge_update(LxScene *s);                     /* rebuilds the meshes of Forge Meshes that changed; keeps their parts */
+void lx_forge_component_free(LxForgeMesh *m);
+LxForgeMesh *lx_forge_component_ensure(LxScene *s, LxEntity e);   /* empty, no shape made (loading) */
+void lx_forge_copy_component(LxEntityData *dst, const LxEntityData *src);
+LxMesh *lx_forge_mesh_ref(const char *ref);           /* "forge:<uid>/<slot>" */
+void lx_forge_write(struct LxStrBuf *sb, const LxForgeMesh *m);
+void lx_forge_read(LxForgeMesh *m, const char *field, const char *value);   /* a "forge.<field> = value" line */
+void lx_forge_shutdown(void);
 
 /* ---------- Terrain (src/terrain/terrain.c) ---------- */
 void lx_terrain_update(LxScene *s, LxVec3 focus, bool editing);   /* streams chunks around focus, keeps chunk objects in step */

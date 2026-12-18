@@ -64,6 +64,18 @@ Two frames are in flight. Per-frame resources (UBO slices, the instance stream, 
 - **Grass and scatter** are made per loaded chunk from the paint: grass as instanced tufts that sway (instance `lm.w = -2`), scatter as prefab instances. Both are generated objects like the chunks.
 - Live GI builds its distance fields from LOD2 of each chunk.
 
+## Lux Forge (modelling in the scene)
+
+`src/forge/` (data and operations in `forge.c`, shapes in `forge_shapes.c`, the component in `forge_mesh.c`), with the editor half in `editor/forge_tools.c`.
+
+- **Data**: a Forge Mesh is an indexed polygon mesh: shared points, and faces that are loops of point indices wound counter-clockwise from outside, any number of sides. Edges aren't stored; an edge is two points next to each other in a face, and each operation builds the edge lookup it needs (corner edges sorted by their two points). Operations keep the indices of the points and faces they don't remove, so a selection survives them; only deleting renumbers what's left.
+- **Operations**: extrude faces (together or each alone, with sides along the group's outline) and open edges, delete, bevel (each end slides along the neighbouring edges, so it stays watertight at corners), edge loops (walked across a ring of four-sided faces, with the new points put into every face along each cut edge so nothing is left with a gap), subdivide, connect, merge (the group's outline as one face), triangulate (ear clipping), flip, collapse and weld, fill holes, bridge, detach, mirror, offset and transform. The tests check every shape and operation stays watertight and outward-facing by its volume.
+- **Saving**: points and faces are written into the scene file (`forge.p`, `forge.f` lines, a long face continued on `forge.f+`), so the editor's text-snapshot undo, prefabs, duplicates and builds all carry them with nothing else to manage.
+- **Drawing**: faces are drawn by material slot. Slot 0 is the object's own Mesh Renderer (mesh `forge:<uid>/0`), so its material, Static flag, mesh collider and baked lightmap work like any mesh. Other slots in use are generated child objects (`LX_GEN_FORGE_PART`), never saved, that take the parent's settings. Texture coordinates are box-projected per face in metres; smoothing groups share normals between faces. A changed mesh is rebuilt quickly while it's being dragged and properly (lightmap UVs, levels of detail, GI) once it has been still for a moment.
+- **Editor**: the Lux Forge section of the Inspector has the mode bar, the tools for the mode (faded with the reason when what's picked doesn't suit them), the last tool's setting to adjust (it reruns from a copy of the mesh as it was), materials per face, texture placement and the shape's settings. In the Scene view, picking uses the mesh's own faces for occlusion, and the gizmo is the viewport's own, shared.
+
+**Next:** edge loop and ring selection, inset, UV editor window, poly shape drawing, boolean operations.
+
 ## Live GI (global illumination)
 
 `src/gi/gi.c`, read by `gi_gather()` / `gi_dfao()` in `shaders/pbr_body.glsl`. Fully dynamic, nothing baked, no ray-tracing hardware.

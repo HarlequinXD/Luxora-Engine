@@ -3676,6 +3676,7 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
         lx_sky_prepare(s);   /* Day-night: places the sun light before anything reads it */
         lx_terrain_update(s, lx_terrain_focus(s, view->eye), !s->simulating);
     }
+    lx_forge_update(s);   /* Forge Meshes that changed (previews show them too) */
     lx_scene_update_transforms(s);
     if (!R.preview) lightmaps_sync(s, fr);
 

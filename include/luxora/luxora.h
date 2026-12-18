@@ -332,6 +332,7 @@ typedef enum LxComponentBits {
     LX_COMP_STATE_GRAPH = 1 << 12,
     LX_COMP_BAKE_VOLUME = 1 << 13,
     LX_COMP_TERRAIN = 1 << 14,
+    LX_COMP_FORGE = 1 << 15,    /* Lux Forge: a mesh modelled in the scene */
 } LxComponentBits;
 
 typedef struct LxCamera {
@@ -696,6 +697,99 @@ void lx_terrain_layers_changed(LxScene *s, LxEntity terrain);   /* after changin
 bool lx_terrain_save(LxScene *s);                               /* writes every changed chunk of the scene's terrains */
 bool lx_terrain_unsaved(LxScene *s);
 void lx_terrain_stream(LxScene *s, LxVec3 focus);              /* load chunks around a point (the editor camera); play mode streams by itself */
+/* ---------------- Lux Forge (src/forge): meshes you model right in the scene, for level design - box modelling
+ * like a modelling program. A Forge Mesh is a list of points and flat polygon faces (any number of sides, wound
+ * counter-clockwise seen from outside) that the object draws, collides with and lightmaps like any mesh. It starts
+ * as a shape (most often the Forge Cube) and is then modelled: extrude, bevel, cut in edge loops, delete faces...
+ * Faces, edges and points are named by index: an edge is the two points at its ends. Operations keep the indices of
+ * the faces and points they don't remove, so a selection stays good across them. Each face has a material slot;
+ * slot 0 is the object's own Mesh Renderer material, the others draw as parts of it. The data is saved inside the
+ * scene (and prefabs), so the editor's undo, copies and builds all carry it. */
+#define LX_FORGE_MATERIALS 8
+typedef enum LxForgeShape {
+    LX_FORGE_CUBE, LX_FORGE_PLANE, LX_FORGE_STAIRS, LX_FORGE_CURVED_STAIRS, LX_FORGE_ARCH, LX_FORGE_DOOR,
+    LX_FORGE_PIPE, LX_FORGE_CYLINDER, LX_FORGE_CONE, LX_FORGE_PRISM, LX_FORGE_SPHERE, LX_FORGE_TORUS,
+    LX_FORGE_SHAPE_COUNT
+} LxForgeShape;
+typedef struct LxForgeShapeDesc {
+    int shape;                    /* LxForgeShape */
+    LxVec3 size;                  /* width (x), height (y), depth (z) in metres; the shape stands on its pivot */
+    int segments;                 /* round shapes: sides around; Plane: cuts across each way */
+    int steps;                    /* Stairs: steps; Sphere: rings; Torus: sides of the tube */
+    float thickness;              /* Arch, Pipe, Torus, Door: wall or tube thickness (metres) */
+    float angle;                  /* Arch, Curved Stairs: degrees of turn */
+    float inner;                  /* Curved Stairs: radius of the inside edge; Door: width of the opening */
+    float inner_height;           /* Door: height of the opening */
+    bool sides;                   /* Stairs: solid sides down to the ground (else floating steps) */
+} LxForgeShapeDesc;
+typedef struct LxForgeFace {
+    int first, count;             /* its points: corners[first .. first + count) */
+    int material;                 /* slot 0 .. LX_FORGE_MATERIALS - 1 */
+    int smooth;                   /* smoothing group: faces in the same group (not 0) share their normals */
+    LxVec2 uv_scale;              /* repeats per metre along u and v (1 = one repeat a metre) */
+    LxVec2 uv_offset;
+    float uv_rotation;            /* degrees */
+} LxForgeFace;
+typedef struct LxForgeEdge { int a, b; } LxForgeEdge;   /* points at its two ends (either order) */
+typedef struct LxForgeMesh {
+    LxVec3 *points;               /* local space */
+    int point_count, point_cap;
+    int *corners;                 /* faces' points, face by face */
+    int corner_count, corner_cap;
+    LxForgeFace *faces;
+    int face_count, face_cap;
+    int material_count;           /* slots in use (1..LX_FORGE_MATERIALS); slot 0 is the Mesh Renderer's material */
+    char materials[LX_FORGE_MATERIALS][LX_REF_MAX];
+    LxForgeShapeDesc shape;       /* what it was made as */
+    bool modelled;                /* edited since: remaking the shape would lose that work */
+    uint32_t uid;                 /* runtime: names its meshes ("forge:<uid>/<slot>"); not saved */
+} LxForgeMesh;
+typedef enum LxForgeAxis { LX_FORGE_X, LX_FORGE_Y, LX_FORGE_Z } LxForgeAxis;
+
+LxForgeMesh *lx_add_forge(LxScene *s, LxEntity e, LxForgeShape shape);   /* also a Mesh Renderer, made as the shape */
+LxForgeMesh *lx_get_forge(LxScene *s, LxEntity e);
+LxEntity lx_spawn_forge(LxScene *s, LxForgeShape shape, const char *name, LxVec3 pos);   /* + mesh collider */
+const char *lx_forge_shape_name(LxForgeShape shape);                      /* "Forge Cube", "Stairs", ... */
+void lx_forge_shape_defaults(LxForgeShapeDesc *d, LxForgeShape shape);
+void lx_forge_make_shape(LxForgeMesh *m, const LxForgeShapeDesc *d);     /* replaces everything in it */
+void lx_forge_clear(LxForgeMesh *m);
+int lx_forge_add_point(LxForgeMesh *m, LxVec3 p);
+int lx_forge_add_face(LxForgeMesh *m, const int *points, int count, int material);   /* -1 if under 3 points */
+void lx_forge_copy(LxForgeMesh *dst, const LxForgeMesh *src);            /* deep copy (dst's uid stays) */
+/* asking about it */
+LxVec3 lx_forge_face_normal(const LxForgeMesh *m, int face);
+LxVec3 lx_forge_face_center(const LxForgeMesh *m, int face);
+LxAabb lx_forge_bounds(const LxForgeMesh *m);
+int lx_forge_edge_faces(const LxForgeMesh *m, LxForgeEdge e, int *faces, int max);   /* faces that have this edge */
+int lx_forge_edges(const LxForgeMesh *m, LxForgeEdge *out, int max);    /* every edge once; returns how many there are */
+bool lx_forge_is_closed(const LxForgeMesh *m);                           /* watertight: every edge has two faces */
+int lx_forge_triangle_count(const LxForgeMesh *m);
+/* modelling: each returns how many things it made or changed (0 = nothing could be done) */
+void lx_forge_move_points(LxForgeMesh *m, const int *points, int count, LxVec3 delta);
+int lx_forge_extrude_faces(LxForgeMesh *m, const int *faces, int count, float distance, bool each_alone);
+int lx_forge_extrude_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float distance, LxForgeEdge *out_edges);
+int lx_forge_delete_faces(LxForgeMesh *m, const int *faces, int count);   /* points nothing uses go too (renumbered) */
+int lx_forge_bevel_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float amount);
+int lx_forge_insert_edge_loop(LxForgeMesh *m, LxForgeEdge across, float t);   /* a loop cutting this edge (t 0..1 along it) */
+int lx_forge_subdivide_faces(LxForgeMesh *m, const int *faces, int count);
+int lx_forge_subdivide_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, int cuts);
+int lx_forge_connect_points(LxForgeMesh *m, const int *points, int count);    /* splits faces between chosen points */
+int lx_forge_connect_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count);   /* through their middles */
+int lx_forge_merge_faces(LxForgeMesh *m, const int *faces, int count);    /* side by side faces into one */
+int lx_forge_triangulate_faces(LxForgeMesh *m, const int *faces, int count);
+int lx_forge_flip_faces(LxForgeMesh *m, const int *faces, int count);     /* turn them inside out */
+int lx_forge_collapse_points(LxForgeMesh *m, const int *points, int count);   /* into one, at their middle */
+int lx_forge_weld_points(LxForgeMesh *m, const int *points, int count, float distance);   /* those this close become one */
+int lx_forge_fill_hole(LxForgeMesh *m, const LxForgeEdge *edges, int count);   /* a face over each open loop they touch */
+int lx_forge_bridge_edges(LxForgeMesh *m, LxForgeEdge a, LxForgeEdge b);  /* a face between two open edges */
+int lx_forge_detach_faces(LxForgeMesh *m, const int *faces, int count, LxForgeMesh *into);   /* moved into another mesh */
+void lx_forge_mirror(LxForgeMesh *m, LxForgeAxis axis);                 /* about the pivot */
+void lx_forge_offset(LxForgeMesh *m, LxVec3 delta);                     /* every point (moving the pivot the other way) */
+void lx_forge_transform(LxForgeMesh *m, LxMat4 t);                      /* every point (freezing a transform) */
+int lx_forge_set_material(LxForgeMesh *m, const int *faces, int count, int slot);
+int lx_forge_set_smoothing(LxForgeMesh *m, const int *faces, int count, int group);
+int lx_forge_set_uv(LxForgeMesh *m, const int *faces, int count, LxVec2 scale, LxVec2 offset, float rotation_deg);
+void lx_forge_changed(LxScene *s, LxEntity e);                          /* after editing its data: draw and collide with it now */
 LxCollider *lx_add_collider(LxScene *s, LxEntity e, LxColliderShape shape); /* sized to the mesh when there is one */
 LxRigidbody *lx_add_rigidbody(LxScene *s, LxEntity e);
 LxCharacterController *lx_add_character(LxScene *s, LxEntity e);
