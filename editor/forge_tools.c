@@ -1330,10 +1330,8 @@ void ed_forge_section(UiNode *sec, LxEntity e) {
 }
 
 /* ---- the shapes, for the Create menu ---- */
-static void shape_pick(UiNode *n) {
-    ui_close_popups(ED.ui);
-    ed_forge_create((LxForgeShape)n->tag);
-}
+/* the tile is a menu entry: the toolkit closes the picker (freeing the tile) once this returns */
+static void shape_pick(UiNode *n) { ed_forge_create((LxForgeShape)n->tag); }
 static void ellipse(UiCtx *ui, float cx, float cy, float rx, float ry, float th, uint32_t c, float a0, float a1) {
     float px = cx + cosf(a0) * rx, py = cy + sinf(a0) * ry;
     for (int i = 1; i <= 20; i++) {
