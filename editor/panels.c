@@ -672,6 +672,12 @@ static void add_component_menu(UiNode *b) {
         it->icon_color = ed_color_for_icon(comps[i].icon);
         it->tag = comps[i].bit;
         it->disabled = (have & comps[i].bit) != 0;
+        /* safeguard: a Terrain and a Forge Mesh would both build this object's ground; shown faded, saying why */
+        if ((comps[i].bit == LX_COMP_FORGE && (have & LX_COMP_TERRAIN)) || (comps[i].bit == LX_COMP_TERRAIN && (have & LX_COMP_FORGE))) {
+            it->disabled = true;
+            lx_strcpy(it->tooltip, sizeof it->tooltip, comps[i].bit == LX_COMP_FORGE ? "A Terrain can't also be a Forge Mesh - add it to another object"
+                                                                                     : "A Forge Mesh can't also be a Terrain - add it to another object");
+        }
     }
 }
 

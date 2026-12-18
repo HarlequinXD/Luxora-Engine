@@ -55,7 +55,9 @@ static void write_entity(LxStrBuf *sb, const LxScene *s, LxEntity e, int id_of_p
         if (l->mask_channel >= 0 && !prefab_root) lx_sb_printf(sb, "light.mask = %d\n", l->mask_channel);
     }
     if (d->comps & LX_COMP_MESH) {
-        lx_sb_printf(sb, "mesh.mesh = %s\nmesh.material = %s\nmesh.shadows = %d\nmesh.static = %d\n", d->mesh.mesh,
+        /* a Forge Mesh's mesh is named for this run only ("forge:<uid>/0"): the file just says it's the Forge Mesh's */
+        const char *mesh_ref = (d->comps & LX_COMP_FORGE) && d->forge ? "forge" : d->mesh.mesh;
+        lx_sb_printf(sb, "mesh.mesh = %s\nmesh.material = %s\nmesh.shadows = %d\nmesh.static = %d\n", mesh_ref,
                      d->mesh.material, d->mesh.cast_shadows, d->mesh.static_geometry);
         if (d->lm_index >= 0 && !prefab_root)
             lx_sb_printf(sb, "mesh.lightmap = %d %.9g %.9g %.9g\n", d->lm_index, d->lm_st[0], d->lm_st[1], d->lm_st[2]);
@@ -504,7 +506,7 @@ static LxEntity deserialize_into(LxScene *s, const char *text, LxEntity attach) 
             if (fm) lx_forge_read(fm, k + 6, v);
             /* the file names the mesh this Forge Mesh drew when it was saved: point it at this one's now */
             LxEntityData *fd = lx_entity_data(s, cur_e);
-            if (fm && fd && !strncmp(fd->mesh.mesh, "forge:", 6)) snprintf(fd->mesh.mesh, sizeof fd->mesh.mesh, "forge:%u/0", fm->uid);
+            if (fm && fd && !strncmp(fd->mesh.mesh, "forge", 5)) snprintf(fd->mesh.mesh, sizeof fd->mesh.mesh, "forge:%u/0", fm->uid);
         } else if (!strncmp(k, "volume.", 7)) {
             const char *f = k + 7;
             LxBakeVolume *bv = lx_add_bake_volume(s, cur_e);

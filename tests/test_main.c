@@ -2031,6 +2031,11 @@ static void test_forge(void) {
           "a face's texture settings and the slot's material survive");
     CHECK(f2 && f2->modelled && cm2 && !cm2->modelled && cm2->shape.segments == 100, "what it was made as survives");
     CHECK(cm2 && lx_forge_is_closed(cm2) && cm2->face_count == 102, "the 100-sided cylinder comes back whole (%d)", cm2 ? cm2->face_count : -1);
+    {   /* saving what was loaded gives the same text (a Forge Mesh's mesh is named for this run only) */
+        char *again = lx_scene_serialize(s2);
+        CHECK(!strcmp(again, text), "save -> load -> save gives the same scene");
+        lx_free(again);
+    }
     lx_free(text);
     lx_forge_changed(s2, 0);
     CHECK(lx_get_mesh(s2, e2) && lx_get_mesh(s2, e2)->mesh[0] && lx_mesh_triangle_count(lx_asset_mesh(lx_get_mesh(s2, e2)->mesh)) == 18,
