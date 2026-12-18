@@ -2168,8 +2168,10 @@ static void rename_asset_done(const char *name) {
     if (lx_dir_exists(g_ctx_path) || !ext[0] || strchr(name, '.')) lx_strcpy(final, sizeof final, name);
     else snprintf(final, sizeof final, "%s%s", name, ext);
     lx_path_join(to, sizeof to, parent, final);
-    if (!lx_path_rename(g_ctx_path, to)) ui_notify(ED.ui, "Rename failed");
-    ED.content_dirty = true;
+    if (!ed_asset_rename(g_ctx_path, to)) {
+        if (!lx_file_exists(to) && !lx_dir_exists(to)) ui_notify(ED.ui, "Rename failed");
+        return;
+    }
     ed_select_asset(to);
 }
 static void m_rename_asset(UiNode *n) {
@@ -2241,7 +2243,7 @@ static void folder_drop(UiNode *n, const char *type, const char *payload) {
     lx_path_join(dir, sizeof dir, ED.content_dir, n->text);
     lx_path_join(to, sizeof to, dir, lx_path_filename(from));
     if (!strcmp(from, dir)) return;
-    if (lx_path_rename(from, to)) ui_notify(ED.ui, "Moved %s", lx_path_filename(from));
+    if (ed_asset_rename(from, to)) ui_notify(ED.ui, "Moved %s", lx_path_filename(from));
     ED.content_dirty = true;
 }
 

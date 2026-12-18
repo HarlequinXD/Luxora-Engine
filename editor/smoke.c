@@ -668,6 +668,29 @@ static void s_menu(void) {
     ed_create_menu_at(100, 100);
 }
 static void s_game_view(void) { ED.game_view = !ED.game_view; ED.show_stats = !ED.show_stats; }
+/* renaming the open scene in the Content Browser: saving goes to the new file, nothing comes back under the old name */
+static void s_rename_scene(void) {
+    char ref0[LX_REF_MAX], from[LX_PATH_MAX], to[LX_PATH_MAX];
+    lx_strcpy(ref0, sizeof ref0, ED.scene_ref);
+    SMOKE_CHECK(ref0[0] != 0, "the scene has been saved to a file");
+    if (!ref0[0]) return;
+    bool was_startup = !strcmp(ED.project.startup_scene, ref0);
+    lx_asset_path(from, sizeof from, ref0);
+    lx_asset_path(to, sizeof to, "Scenes/Renamed Smoke.lxscene");
+    SMOKE_CHECK(ed_asset_rename(from, to), "rename the open scene");
+    SMOKE_CHECK(!strcmp(ED.scene_ref, "Scenes/Renamed Smoke.lxscene"), "the open scene follows its file");
+    SMOKE_CHECK(!strcmp(lx_scene_name(ED.scene), "Renamed Smoke"), "the scene takes its new name");
+    if (was_startup) SMOKE_CHECK(!strcmp(ED.project.startup_scene, ED.scene_ref), "the startup scene follows it");
+    ED.dirty = true;
+    ed_save_scene();
+    SMOKE_CHECK(!lx_file_exists(from), "saving doesn't bring the old file back");
+    char *text = lx_file_read(to, NULL);
+    SMOKE_CHECK(text && strstr(text, "name = Renamed Smoke"), "the renamed file has the scene in it");
+    lx_free(text);
+    /* back to how it was, for the steps after this */
+    SMOKE_CHECK(ed_asset_rename(to, from), "rename it back");
+    SMOKE_CHECK(!strcmp(ED.scene_ref, ref0), "the open scene follows it back");
+}
 static void s_rename_dialog(void) { ed_rename_dialog(lx_entity_find(ED.scene, "Cube")); }
 
 /* the State Graph editor on the sample's Patroller */
@@ -1184,6 +1207,7 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {174, s_terrain_grow, "redo and add a chunk"},
     {175, s_save, "save scene"},
     {177, s_terrain_saved, "terrain chunks saved"},
+    {178, s_rename_scene, "rename the open scene in the content browser, then save"},
     {180, s_rename_dialog, "rename dialog"},
     {186, s_close, "close"},
     {190, s_new_scene, "new scene"},

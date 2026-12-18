@@ -247,6 +247,9 @@ UiNode *ed_prop_row(UiNode *parent, const char *label);
 UiNode *ed_vec3_row(UiNode *parent, const char *label, float *v, float step, void (*on_change)(UiNode *));
 void ed_field_changed(UiNode *n);
 void ed_relative_asset(char *out, size_t cap, const char *abs_path);
+/* renames or moves a file or folder under Assets; the open scene, the startup scene and the build's scene list follow
+ * it, and a renamed scene takes its new name. false (and a message) when something already has that name */
+bool ed_asset_rename(const char *from_abs, const char *to_abs);
 void ed_confirm(const char *title, const char *message, const char *ok_text, void (*on_ok)(void));
 void ed_prompt(const char *title, const char *label, const char *initial, void (*on_ok)(const char *text));
 

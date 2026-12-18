@@ -427,6 +427,76 @@ bool ed_save_scene(void) {
     return true;
 }
 
+/* ---- renaming or moving assets: scenes are referred to by path, so everything that names one follows it ---- */
+/* old_ref names `ref` itself or a folder it is in: the part of ref after old_ref, swapped for new_ref */
+static bool ref_moved(char *ref, size_t cap, const char *old_ref, const char *new_ref) {
+    size_t n = strlen(old_ref);
+    if (!ref[0] || !n || strncmp(ref, old_ref, n) || (ref[n] && ref[n] != '/')) return false;
+    char out[LX_REF_MAX];
+    snprintf(out, sizeof out, "%s%s", new_ref, ref + n);
+    lx_strcpy(ref, cap, out);
+    return true;
+}
+/* the name a scene file carries inside it (shown in the Hierarchy and the title bar) */
+static void scene_file_set_name(const char *path, const char *name) {
+    char *text = lx_file_read(path, NULL);
+    if (!text) return;
+    char *sec = strstr(text, "[scene]");
+    char *line = sec ? strstr(sec, "\nname =") : NULL;
+    if (line) {
+        line++;
+        char *eol = strchr(line, '\n');
+        LxStrBuf sb = {0};
+        lx_sb_printf(&sb, "%.*sname = %s%s", (int)(line - text), text, name, eol ? eol : "");
+        lx_file_write(path, sb.data, sb.len);
+        lx_free(sb.data);
+    }
+    lx_free(text);
+}
+static void scene_stem(const char *path, char *out, size_t cap) {
+    lx_strcpy(out, cap, lx_path_filename(path));
+    char *dot = strrchr(out, '.');
+    if (dot) *dot = 0;
+}
+bool ed_asset_rename(const char *from, const char *to) {
+    if (!strcmp(from, to)) return true;
+    /* rename() would quietly replace a file that's already there (and lose it) */
+#ifdef _WIN32
+    bool same_file_new_case = !_stricmp(from, to);   /* "level" -> "Level": the same file on Windows */
+#else
+    bool same_file_new_case = false;
+#endif
+    if (!same_file_new_case && (lx_file_exists(to) || lx_dir_exists(to))) {
+        ui_notify(ED.ui, "There's already a %s called %s here", lx_dir_exists(to) ? "folder" : "file", lx_path_filename(to));
+        return false;
+    }
+    if (!lx_path_rename(from, to)) return false;
+    char old_ref[LX_REF_MAX], new_ref[LX_REF_MAX];
+    ed_relative_asset(old_ref, sizeof old_ref, from);
+    ed_relative_asset(new_ref, sizeof new_ref, to);
+    bool is_scene = !lx_dir_exists(to) && !strcmp(lx_path_ext(to), ".lxscene");
+    /* a renamed scene file takes its new name inside too */
+    char old_stem[LX_NAME_MAX], new_stem[LX_NAME_MAX];
+    scene_stem(from, old_stem, sizeof old_stem);
+    scene_stem(to, new_stem, sizeof new_stem);
+    bool renamed = is_scene && strcmp(old_stem, new_stem);
+    if (renamed) scene_file_set_name(to, new_stem);
+    /* the open scene now saves to its new place */
+    if (ref_moved(ED.scene_ref, sizeof ED.scene_ref, old_ref, new_ref)) {
+        if (renamed && ED.scene) lx_scene_set_name(ED.scene, new_stem);
+        ED.hierarchy_hash = 0;
+        ed_remember_scene();
+        ed_update_title();
+    }
+    /* the startup scene and the scenes in the build */
+    bool project_changed = ref_moved(ED.project.startup_scene, sizeof ED.project.startup_scene, old_ref, new_ref);
+    LxBuildSettings *b = &ED.project.build;
+    for (int i = 0; i < b->scene_count; i++) project_changed |= ref_moved(b->scenes[i], LX_REF_MAX, old_ref, new_ref);
+    if (project_changed) lx_project_save(&ED.project);
+    ED.content_dirty = true;
+    return true;
+}
+
 static void new_scene_named(const char *name) {
     ed_new_scene(name);
     save_as_named(name);
