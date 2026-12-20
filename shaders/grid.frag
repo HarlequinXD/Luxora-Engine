@@ -2,16 +2,27 @@
 #pragma lx_common
 layout(location = 0) in vec3 v_world;
 layout(location = 0) out vec4 o_color;
-float grid_line(vec2 p, float scale) {
-    vec2 g = p / scale;
-    vec2 d = abs(fract(g - 0.5) - 0.5) / fwidth(g);
+layout(push_constant) uniform Grid { vec4 grid; } g;   // x: cell (m), y: heavy lines every (m)
+// how much of a line of this grid is under the pixel; w: how many cells a pixel covers
+float grid_line(vec2 p, float scale, out float w) {
+    vec2 c = p / scale;
+    vec2 fw = fwidth(c);
+    w = max(fw.x, fw.y);
+    vec2 d = abs(fract(c - 0.5) - 0.5) / fw;
     return 1.0 - min(min(d.x, d.y), 1.0);
 }
 void main() {
+    float cell = g.grid.x > 0.0 ? g.grid.x : 1.0;
+    float heavy = g.grid.y > 0.0 ? g.grid.y : 10.0;
     float dist = length(u.camera_pos.xyz - v_world);
-    float fade = 1.0 - smoothstep(30.0, 160.0, dist);
-    float minor = grid_line(v_world.xz, 1.0) * 0.18;
-    float major = grid_line(v_world.xz, 10.0) * 0.35;
+    float far = max(160.0, heavy * 16.0);
+    float fade = 1.0 - smoothstep(far * 0.2, far, dist);
+    float wm, wh;
+    float minor = grid_line(v_world.xz, cell, wm) * 0.18;
+    float major = grid_line(v_world.xz, heavy, wh) * 0.35;
+    // small cells fade out before their lines run together into grey
+    minor *= 1.0 - smoothstep(0.12, 0.45, wm);
+    major *= 1.0 - smoothstep(0.25, 0.6, wh);
     float a = max(minor, major) * fade;
     vec3 col = vec3(0.6);
     vec2 axis = abs(v_world.xz) / fwidth(v_world.xz);

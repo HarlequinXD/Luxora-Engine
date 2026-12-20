@@ -301,6 +301,12 @@ bool ed_ray_plane(LxRay r, LxVec3 p0, LxVec3 n, LxVec3 *hit);
 LxVec3 ed_view_forward(void);
 LxVec3 ed_view_eye(void);
 LxRay ed_mouse_ray(void);
+/* grid snapping: snapping is on (or Ctrl is held); the grid size is ED.snap_move */
+bool ed_snapping(void);
+int ed_world_axis(LxVec3 d);              /* 0/1/2 when d runs along world X/Y/Z, else -1 */
+float ed_snap_grid(float v);
+LxVec3 ed_snap_grid3(LxVec3 p);
+void ed_forge_snap_selection(void);       /* a Forge Mesh's picked points onto the grid */
 void ed_avatar_window(const char *ref);
 void ed_avatar_refresh_dots(void);
 void ed_remember_scene(void);           /* editor.c: reopen this scene next time */   /* panels.c: write edited materials */

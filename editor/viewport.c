@@ -99,6 +99,20 @@ static LxVec3 quat_to_euler_deg(LxQuat q) {
 
 static float snapf(float v, float step) { return step > 0 ? roundf(v / step) * step : v; }
 
+/* ---- grid snapping ----
+ * "Perfect" snapping puts things ON the grid, not just moves them in grid-sized steps: dragging along a world axis
+ * snaps the position on that axis itself, so a thing that started off the grid lands on it. Along an axis that
+ * isn't a world axis (local space on a turned object) there's no grid line to land on, so the distance snaps. */
+int ed_world_axis(LxVec3 d) {
+    if (fabsf(d.x) > 0.9999f) return 0;
+    if (fabsf(d.y) > 0.9999f) return 1;
+    if (fabsf(d.z) > 0.9999f) return 2;
+    return -1;
+}
+float ed_snap_grid(float v) { return snapf(v, ED.snap_move); }
+LxVec3 ed_snap_grid3(LxVec3 p) { return lx_v3(snapf(p.x, ED.snap_move), snapf(p.y, ED.snap_move), snapf(p.z, ED.snap_move)); }
+bool ed_snapping(void) { return ED.snap || lx_key_down(LX_KEY_CTRL); }
+
 /* ---------------- gizmo geometry ---------------- */
 static LxVec3 gizmo_axis_dir(int a) {
     LxVec3 base = a == 0 ? lx_v3(1, 0, 0) : a == 1 ? lx_v3(0, 1, 0) : lx_v3(0, 0, 1);
@@ -225,8 +239,12 @@ static void update_gizmo_drag(void) {
         if (V.axis < 3) {
             LxVec3 ax = gizmo_axis_dir(V.axis);
             float t = axis_param(world_start, ax, r) - V.drag_t0;
-            if (snap) t = snapf(t, ED.snap_move);
+            int wa = snap ? ed_world_axis(ax) : -1;
+            if (snap && wa < 0) t = snapf(t, ED.snap_move);
             new_world = lx_madd3(world_start, ax, t);
+            if (wa == 0) new_world.x = snapf(new_world.x, ED.snap_move);   /* onto the grid itself */
+            else if (wa == 1) new_world.y = snapf(new_world.y, ED.snap_move);
+            else if (wa == 2) new_world.z = snapf(new_world.z, ED.snap_move);
         } else {
             LxQuat q = cam_rot();
             LxVec3 fwd = lx_quat_rotate(q, lx_v3(0, 0, -1)), hit;
@@ -715,6 +733,36 @@ static void viewport_drop(UiNode *n, const char *type, const char *payload) {
 }
 
 static void vb_view(UiNode *n) { ED.game_view = n->tag == 1; }
+
+/* the snapping settings on the Scene view's bar */
+static const float k_grid_sizes[] = {0.0625f, 0.1f, 0.125f, 0.25f, 0.5f, 1, 2, 4, 8, 16};
+static const char *k_grid_names[] = {"1/16 m", "0.1 m", "1/8 m", "1/4 m", "1/2 m", "1 m", "2 m", "4 m", "8 m", "16 m"};
+static const float k_turn_sizes[] = {1, 5, 10, 15, 22.5f, 30, 45, 90};
+static const char *k_turn_names[] = {"1°", "5°", "10°", "15°", "22.5°", "30°", "45°", "90°"};
+static const float k_scale_sizes[] = {0.01f, 0.05f, 0.1f, 0.25f, 0.5f, 1};
+static const char *k_scale_names[] = {"0.01", "0.05", "0.1", "0.25", "0.5", "1"};
+static int g_grid_i, g_turn_i, g_scale_i;
+static int nearest(const float *v, int n, float x) {
+    int best = 0;
+    for (int i = 1; i < n; i++) if (fabsf(v[i] - x) < fabsf(v[best] - x)) best = i;
+    return best;
+}
+static void vb_snap(UiNode *n) { LX_UNUSED(n); ED.snap = !ED.snap; ed_save_prefs(); }
+static void vb_grid_changed(UiNode *n) { LX_UNUSED(n); ED.snap_move = k_grid_sizes[g_grid_i]; ed_save_prefs(); }
+static void vb_turn_changed(UiNode *n) { LX_UNUSED(n); ED.snap_rotate = k_turn_sizes[g_turn_i]; ed_save_prefs(); }
+static void vb_scale_changed(UiNode *n) { LX_UNUSED(n); ED.snap_scale = k_scale_sizes[g_scale_i]; ed_save_prefs(); }
+/* puts what's picked onto the grid: a Forge Mesh's picked points, else the object */
+static void vb_align(UiNode *n) {
+    LX_UNUSED(n);
+    if (ED.play != ED_EDIT || !ED.selected || !lx_entity_valid(ED.scene, ED.selected)) { ui_notify(ED.ui, "Pick something to put on the grid"); return; }
+    if (ed_forge_editing()) { ed_forge_snap_selection(); return; }
+    LxEntity e = ED.selected, parent = lx_entity_parent(ED.scene, e);
+    LxMat4 pw = parent ? lx_entity_world_matrix(ED.scene, parent) : lx_mat4_identity();
+    LxVec3 w = ed_snap_grid3(lx_entity_world_position(ED.scene, e));
+    lx_entity_set_position(ED.scene, e, lx_mat4_point(lx_mat4_inverse(pw), w));
+    ed_mark_changed();
+    ed_commit();
+}
 static void vb_icons(UiNode *n) { LX_UNUSED(n); ED.show_icons = !ED.show_icons; ed_save_prefs(); }
 static void vb_stats(UiNode *n) { LX_UNUSED(n); ED.show_stats = !ED.show_stats; }
 static void vb_frame(UiNode *bar) {
@@ -722,7 +770,12 @@ static void vb_frame(UiNode *bar) {
         if (b->on_click == vb_view) b->selected = (b->tag == 1) == ED.game_view;
         else if (b->on_click == vb_icons) b->selected = ED.show_icons;
         else if (b->on_click == vb_stats) b->selected = ED.show_stats;
+        else if (b->on_click == vb_snap) b->selected = ED.snap;
     }
+    /* the lists follow settings changed elsewhere (preferences, the toolbar) */
+    g_grid_i = nearest(k_grid_sizes, (int)(sizeof k_grid_sizes / sizeof k_grid_sizes[0]), ED.snap_move);
+    g_turn_i = nearest(k_turn_sizes, (int)(sizeof k_turn_sizes / sizeof k_turn_sizes[0]), ED.snap_rotate);
+    g_scale_i = nearest(k_scale_sizes, (int)(sizeof k_scale_sizes / sizeof k_scale_sizes[0]), ED.snap_scale);
 }
 
 UiNode *ed_viewport_panel(UiNode *parent) {
@@ -765,6 +818,30 @@ UiNode *ed_viewport_panel(UiNode *parent) {
     fs->w = 80;
     fs->h = 22;
     fs->precision = 0;
+    ui_separator(ui, bar)->w = 10;
+    /* snapping: on / off, and its sizes (the grid drawn is the snapping grid) */
+    UiNode *sn = ui_button(ui, bar, "Snap", vb_snap);
+    sn->icon = UI_ICON_GRID;
+    sn->h = 26;
+    sn->bg_active = t->selection;
+    lx_strcpy(sn->tooltip, sizeof sn->tooltip, "Snap to the grid when moving, turning and scaling (hold Ctrl to snap for one drag)");
+    UiNode *gd = ui_dropdown(ui, bar, &g_grid_i, k_grid_names, (int)(sizeof k_grid_names / sizeof k_grid_names[0]));
+    gd->w = 78;
+    gd->h = 24;
+    gd->on_change = vb_grid_changed;
+    lx_strcpy(gd->tooltip, sizeof gd->tooltip, "Grid size: what moving snaps to, and the grid drawn in the Scene view");
+    UiNode *td = ui_dropdown(ui, bar, &g_turn_i, k_turn_names, (int)(sizeof k_turn_names / sizeof k_turn_names[0]));
+    td->w = 64;
+    td->h = 24;
+    td->on_change = vb_turn_changed;
+    lx_strcpy(td->tooltip, sizeof td->tooltip, "Turning snaps in steps of this many degrees");
+    UiNode *sd = ui_dropdown(ui, bar, &g_scale_i, k_scale_names, (int)(sizeof k_scale_names / sizeof k_scale_names[0]));
+    sd->w = 62;
+    sd->h = 24;
+    sd->on_change = vb_scale_changed;
+    lx_strcpy(sd->tooltip, sizeof sd->tooltip, "Scaling snaps in steps of this much");
+    UiNode *al = ui_icon_button(ui, bar, UI_ICON_FOCUS, "Put what's picked onto the grid (an object, or a Forge Mesh's picked points)", vb_align);
+    LX_UNUSED(al);
     ui_spacer(ui, bar);
     UiNode *ic = ui_icon_button(ui, bar, UI_ICON_LIGHT, "Show object icons", vb_icons);
     ic->bg_active = t->selection;
@@ -792,6 +869,7 @@ void ed_render(void) {
     if (!(game && lx_camera_view(ED.scene, lx_scene_main_camera(ED.scene), w, h, &rv))) {
         editor_view(&rv, w, h);
         rv.draw_grid = ED.show_grid;
+        rv.grid_cell = ED.snap_move;   /* the grid is the snapping grid */
         rv.highlight = ED.play == ED_EDIT ? ED.selected : 0;
     }
     lx_render_scene(ED.scene, &rv, ED.viewport_rt);

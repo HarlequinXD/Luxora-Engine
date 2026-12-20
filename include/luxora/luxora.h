@@ -1441,6 +1441,7 @@ typedef struct LxRenderView {
     int width, height;
     float near_clip, far_clip;
     bool draw_grid;
+    float grid_cell;             /* the grid's spacing in metres (0: one metre); the editor matches it to snapping */
     bool draw_gizmos;            /* light/camera icons for the editor */
     LxEntity highlight;          /* selection outline */
     LxVec4 clear_color;

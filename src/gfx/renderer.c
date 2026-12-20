@@ -1855,7 +1855,7 @@ static void create_static_resources(void) {
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_grid_vert; p.vs_size = sizeof lx_spv_grid_vert;
     p.fs = lx_spv_grid_frag; p.fs_size = sizeof lx_spv_grid_frag;
-    p.layout = R.scene_only_layout; p.color = R.hdr_format; p.depth = R.depth_format;
+    p.layout = R.outline_layout;   /* the scene, and the grid's spacing pushed */ p.color = R.hdr_format; p.depth = R.depth_format;
     p.depth_test = true; p.blend = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL;
     R.grid = pipeline_create(&p);
 
@@ -4262,7 +4262,12 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
         }
         if (view->draw_grid) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, R.grid);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, R.scene_only_layout, 0, 1, &fr->scene_set, 1, &ubo_off);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, R.outline_layout, 0, 1, &fr->scene_set, 1, &ubo_off);
+            /* lines every cell, heavier ones every whole metre (or every ten cells once a cell is a metre or more) */
+            float cell = view->grid_cell > 0 ? view->grid_cell : 1.0f;
+            float major = cell < 1.0f ? cell * lx_maxf(1.0f, roundf(1.0f / cell)) : cell * 10.0f;
+            float gp[4] = {cell, major, 0, 0};
+            vkCmdPushConstants(cmd, R.outline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, gp);
             vkCmdDraw(cmd, 6, 1, 0, 0);
         }
         vkCmdEndRendering(cmd);

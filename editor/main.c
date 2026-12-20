@@ -32,6 +32,7 @@ void ed_save_prefs(void) {
     LxStrBuf sb = {0};
     lx_sb_printf(&sb, "# Luxora editor preferences\n[editor]\ncamera_speed = %g\ngrid = %d\nsnap = %d\nicons = %d\n", ED.cam_speed, ED.show_grid,
                  ED.snap, ED.show_icons);
+    lx_sb_printf(&sb, "snap_move = %g\nsnap_rotate = %g\nsnap_scale = %g\n", ED.snap_move, ED.snap_rotate, ED.snap_scale);
     for (int i = 0; i < ED.recent_count; i++) lx_sb_printf(&sb, "recent = %s\n", ED.recent[i]);
     if (ED.engine_root_pref[0]) lx_sb_printf(&sb, "engine_root = %s\n", ED.engine_root_pref);
     char path[LX_PATH_MAX];
@@ -56,6 +57,9 @@ void ed_load_prefs(void) {
         else if (!strcmp(k, "grid")) ED.show_grid = lx_parse_bool(v);
         else if (!strcmp(k, "snap")) ED.snap = lx_parse_bool(v);
         else if (!strcmp(k, "icons")) ED.show_icons = lx_parse_bool(v);
+        else if (!strcmp(k, "snap_move") && atof(v) > 0) ED.snap_move = (float)atof(v);
+        else if (!strcmp(k, "snap_rotate") && atof(v) > 0) ED.snap_rotate = (float)atof(v);
+        else if (!strcmp(k, "snap_scale") && atof(v) > 0) ED.snap_scale = (float)atof(v);
         else if (!strcmp(k, "engine_root")) lx_strcpy(ED.engine_root_pref, sizeof ED.engine_root_pref, v);
     }
     lx_free(text);

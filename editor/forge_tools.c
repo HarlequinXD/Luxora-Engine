@@ -369,6 +369,21 @@ static bool selection_centre(const LxForgeMesh *m, LxVec3 *c) {
 }
 static float snapf(float v, float step) { return step > 0 ? roundf(v / step) * step : v; }
 
+/* the picked points onto the grid (world positions; the mesh may be moved, turned or scaled) */
+void ed_forge_snap_selection(void) {
+    LxForgeMesh *m = mesh();
+    if (!m) return;
+    IntList pts = {0};
+    selected_points(m, &pts);
+    if (!pts.n) { ui_notify(ED.ui, "Pick points, edges or faces to put on the grid"); lx_free(pts.v); return; }
+    LxMat4 w = world_of(), inv = lx_mat4_inverse(w);
+    for (int i = 0; i < pts.n; i++) m->points[pts.v[i]] = lx_mat4_point(inv, ed_snap_grid3(lx_mat4_point(w, m->points[pts.v[i]])));
+    lx_free(pts.v);
+    m->modelled = true;
+    forget_last();
+    mesh_changed(true);
+}
+
 static void begin_drag(LxForgeMesh *m, int axis, LxRay ray) {
     /* Shift: pull new geometry out first, then move it */
     if (lx_key_down(LX_KEY_SHIFT) && ED.gizmo == ED_GIZMO_MOVE) {
@@ -404,20 +419,23 @@ static void begin_drag(LxForgeMesh *m, int axis, LxRay ray) {
 static void update_drag(LxForgeMesh *m, LxRay ray) {
     LxVec3 axes[3];
     gizmo_axes(axes);
-    bool snap = ED.snap || lx_key_down(LX_KEY_CTRL);
+    bool snap = ed_snapping();
     LxVec3 c = F.centre0, move = lx_v3(0, 0, 0);
     LxQuat rot = lx_quat_identity();
     LxVec3 scale_axis = lx_v3(0, 0, 0);
     float scale = 1;
+    /* perfect snapping: each point lands on the grid on the world axis being dragged (3: on all of them) */
+    int on_grid = -1;
     if (ED.gizmo == ED_GIZMO_MOVE) {
         if (F.axis < 3) {
             float t = ed_axis_param(c, axes[F.axis], ray) - F.t0;
-            if (snap) t = snapf(t, ED.snap_move);
+            on_grid = snap ? ed_world_axis(axes[F.axis]) : -1;
+            if (snap && on_grid < 0) t = snapf(t, ED.snap_move);   /* a turned axis: no grid line along it, so the distance snaps */
             move = lx_scale3(axes[F.axis], t);
         } else {
             LxVec3 hit;
             if (ed_ray_plane(ray, c, ed_view_forward(), &hit)) move = lx_sub3(hit, c);
-            if (snap) { move.x = snapf(move.x, ED.snap_move); move.y = snapf(move.y, ED.snap_move); move.z = snapf(move.z, ED.snap_move); }
+            if (snap) on_grid = 3;
         }
     } else if (ED.gizmo == ED_GIZMO_ROTATE && F.axis < 3) {
         LxVec3 ax = axes[F.axis], u = lx_norm3(lx_cross3(ax, fabsf(ax.y) < 0.9f ? lx_v3(0, 1, 0) : lx_v3(1, 0, 0))), v = lx_cross3(ax, u), hit;
@@ -432,6 +450,7 @@ static void update_drag(LxForgeMesh *m, LxRay ray) {
             scale = 1.0f + t;
             if (snap) scale = snapf(scale, ED.snap_scale);
             scale_axis = axes[F.axis];
+            if (snap) on_grid = ed_world_axis(scale_axis);
         } else {
             scale = 1.0f + (lx_mouse_pos().x - F.press.x) / (120.0f * ui_scale(ED.ui));
             if (snap) scale = snapf(scale, ED.snap_scale);
@@ -445,6 +464,10 @@ static void update_drag(LxForgeMesh *m, LxRay ray) {
             if (F.axis < 3) w = lx_add3(F.drag_from[i], lx_scale3(scale_axis, lx_dot3(d, scale_axis) * (scale - 1)));
             else w = lx_add3(c, lx_scale3(d, scale));
         } else w = lx_add3(F.drag_from[i], move);
+        if (on_grid == 3) w = ed_snap_grid3(w);
+        else if (on_grid == 0) w.x = ed_snap_grid(w.x);
+        else if (on_grid == 1) w.y = ed_snap_grid(w.y);
+        else if (on_grid == 2) w.z = ed_snap_grid(w.z);
         m->points[F.drag_pts.v[i]] = lx_mat4_point(inv, w);
     }
     m->modelled = true;
@@ -592,10 +615,12 @@ typedef enum {
     T_EXTRUDE_EDGES, T_BEVEL_EDGES, T_LOOP, T_SUBDIVIDE_EDGES, T_CONNECT_EDGES, T_BRIDGE, T_FILL_HOLE,
     T_WELD, T_COLLAPSE, T_CONNECT_POINTS,
     T_CENTER_PIVOT, T_FREEZE, T_MIRROR_X, T_MIRROR_Z, T_FLIP_ALL,
+    T_SNAP_GRID,
     T_COUNT
 } Tool;
 enum { G_EXTRUDE, G_BEVEL, G_SUBDIVIDE, G_DELETE, G_DETACH, G_MERGE, G_TRIANGULATE, G_FLIP, G_LOOP, G_CONNECT, G_BRIDGE,
-       G_FILL, G_WELD, G_COLLAPSE, G_PIVOT, G_FREEZE, G_MIRROR, G_OBJECT, G_VERTEX, G_EDGE, G_FACE };
+       G_FILL, G_WELD, G_COLLAPSE, G_PIVOT, G_FREEZE, G_MIRROR, G_OBJECT, G_VERTEX, G_EDGE, G_FACE, G_GRID };
+#define FM_ANY_PART FM_COUNT   /* a tool for Vertex, Edge and Face mode alike */
 static const struct { const char *name; int mode, glyph; const char *help; } k_tools[T_COUNT] = {
     {"Extrude", FM_FACE, G_EXTRUDE, "Pulls the picked faces out, with new sides joining them on. Tip: hold Shift while dragging the arrows to extrude and move in one go."},
     {"Bevel", FM_FACE, G_BEVEL, "Cuts a slanted face along every edge of the picked faces, softening the corners."},
@@ -620,7 +645,9 @@ static const struct { const char *name; int mode, glyph; const char *help; } k_t
     {"Mirror X", FM_OBJECT, G_MIRROR, "Mirrors the mesh left to right, about its pivot."},
     {"Mirror Z", FM_OBJECT, G_MIRROR, "Mirrors the mesh front to back, about its pivot."},
     {"Flip All", FM_OBJECT, G_FLIP, "Turns every face round (inside out)."},
+    {"Snap to Grid", FM_ANY_PART, G_GRID, "Puts the picked points exactly on the grid (the size set on the Scene view's bar)."},
 };
+static bool tool_in_mode(int t) { return k_tools[t].mode == g_mode || (k_tools[t].mode == FM_ANY_PART && g_mode != FM_OBJECT); }
 
 static int open_edges_picked(const LxForgeMesh *m) {
     int n = 0;
@@ -633,6 +660,7 @@ static const char *tool_blocked(const LxForgeMesh *m, Tool t) {
     case FM_FACE: if (!F.faces.n) return "Pick one or more faces first"; break;
     case FM_EDGE: if (!F.edges.n) return "Pick one or more edges first"; break;
     case FM_VERTEX: if (!F.pts.n) return "Pick one or more points first"; break;
+    case FM_ANY_PART: if (!selection_count()) return "Pick something first"; break;
     default: break;
     }
     switch (t) {
@@ -800,6 +828,7 @@ static void run_tool(Tool t) {
     }
     case T_MIRROR_X: lx_forge_mirror(m, LX_FORGE_X); done = 1; break;
     case T_MIRROR_Z: lx_forge_mirror(m, LX_FORGE_Z); done = 1; break;
+    case T_SNAP_GRID: ed_forge_snap_selection(); return;
     case T_FLIP_ALL: {
         int *all = lx_alloc(sizeof(int) * (size_t)lx_maxi(m->face_count, 1));
         for (int f = 0; f < m->face_count; f++) all[f] = f;
@@ -1012,6 +1041,15 @@ static void glyph(UiCtx *ui, int g, float x, float y, float s, uint32_t c, uint3
             float a = (float)i * LX_PI / 3;
             ui_draw_line(ui, x + (0.5f - cosf(a) * 0.2f) * s, y + (0.5f - sinf(a) * 0.2f) * s, x + (0.5f + cosf(a) * 0.2f) * s, y + (0.5f + sinf(a) * 0.2f) * s, th, c);
         }
+        break;
+    case G_GRID:
+        for (int i = 0; i < 4; i++) {
+            float o = 0.12f + i * 0.253f;
+            ui_draw_line(ui, x + o * s, y + 0.1f * s, x + o * s, y + 0.9f * s, th * 0.7f, dim);
+            ui_draw_line(ui, x + 0.1f * s, y + o * s, x + 0.9f * s, y + o * s, th * 0.7f, dim);
+        }
+        ui_draw_circle(ui, x + 0.373f * s, y + 0.626f * s, th * 2.2f, c, 12);
+        ui_draw_line(ui, x + 0.6f * s, y + 0.4f * s, x + 0.42f * s, y + 0.58f * s, th, c);
         break;
     case G_MIRROR: {
         float l[8] = {0.42f, 0.2f, 0.12f, 0.5f, 0.42f, 0.8f, 0.42f, 0.2f}, r[8] = {0.58f, 0.2f, 0.88f, 0.5f, 0.58f, 0.8f, 0.58f, 0.2f};
@@ -1298,7 +1336,7 @@ void ed_forge_section(UiNode *sec, LxEntity e) {
     grid->wrap = true;
     grid->gap = 6;
     for (int t = 0; t < T_COUNT; t++) {
-        if (k_tools[t].mode != g_mode) continue;
+        if (!tool_in_mode(t)) continue;
         const char *why = tool_blocked(m, (Tool)t);
         UiNode *b = tile(grid, k_tools[t].name, k_tools[t].glyph, false, 72, 62, tool_click);
         b->path[1] = (char)t;
@@ -1435,7 +1473,7 @@ bool ed_forge_test_tool(const char *name) {
     LxForgeMesh *m = mesh();
     if (!m) return false;
     for (int t = 0; t < T_COUNT; t++)
-        if (k_tools[t].mode == g_mode && !strcmp(k_tools[t].name, name)) {
+        if (tool_in_mode(t) && !strcmp(k_tools[t].name, name)) {
             if (tool_blocked(m, (Tool)t)) return false;
             run_tool((Tool)t);
             return true;

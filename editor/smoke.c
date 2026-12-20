@@ -1246,6 +1246,37 @@ static void s_forge_picker(void) {
     SMOKE_CHECK(ui_popup_open(ED.ui), "the shape picker opens");
 }
 static void s_forge_picker_shot(void) { sg_shot("forge_shapes.ppm"); }
+
+/* grid snapping: new things land on the grid, Snap to Grid puts picked points exactly on it */
+static bool on_grid(float v, float g) { return fabsf(v / g - roundf(v / g)) < 1e-4f; }
+static void s_snap_grid(void) {
+    bool was = ED.snap;
+    float size = ED.snap_move;
+    ED.snap = true;
+    ED.snap_move = 0.25f;
+    ED.cam_pos = lx_v3(0.37f, 6.3f, 9.11f);
+    LxEntity e = ed_create("Forge Cube");
+    LxVec3 p = lx_entity_position(ED.scene, e);
+    SMOKE_CHECK(on_grid(p.x, 0.25f) && on_grid(p.z, 0.25f), "a new Forge Cube lands on the grid (%g, %g)", p.x, p.z);
+    LxForgeMesh *m = lx_get_forge(ED.scene, e);
+    for (int i = 0; m && i < m->point_count; i++) m->points[i].y += 0.137f;   /* knocked off the grid */
+    lx_forge_changed(ED.scene, e);
+    ed_forge_set_mode(3);
+    ed_forge_test_pick_face_facing(lx_v3(0, 1, 0));
+    SMOKE_CHECK(ed_forge_test_tool("Snap to Grid"), "Snap to Grid runs in Face mode");
+    bool ok = m != NULL;
+    for (int i = 0; m && i < m->point_count; i++)
+        if (m->points[i].y > 0.5f) ok &= on_grid(m->points[i].y + p.y, 0.25f) && on_grid(m->points[i].x + p.x, 0.25f);
+    SMOKE_CHECK(ok, "the top face's points are exactly on the grid");
+    SMOKE_CHECK(on_grid(ed_snap_grid(1.13f), 0.25f) && NEAR_EPS(ed_snap_grid(1.13f), 1.25f, 1e-6f), "snapping rounds to the nearest grid line");
+    ed_forge_set_mode(0);
+    lx_entity_destroy(ED.scene, e);
+    ED.selected = 0;
+    ed_mark_changed();
+    ed_commit();
+    ED.snap = was;
+    ED.snap_move = size;
+}
 static void s_forge_stairs(void) {
     ui_close_popups(ED.ui);
     LxEntity e = ed_create("Forge Stairs");
@@ -1396,6 +1427,7 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {358, s_forge_picker, "Lux Forge: the shape picker"},
     {359, s_forge_picker_shot, "Lux Forge: screenshot of the shape picker"},
     {361, s_forge_stairs, "Lux Forge: stairs from the picker"},
+    {363, s_snap_grid, "grid snapping: new objects and Snap to Grid"},
 };
 
 

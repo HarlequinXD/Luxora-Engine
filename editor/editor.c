@@ -690,8 +690,10 @@ LxVec3 ed_spawn_point(void) {
         float t = -ED.cam_pos.y / f.y;
         if (t > 0 && t < 40) p = lx_madd3(ED.cam_pos, f, t);
     }
-    p.x = roundf(p.x * 2) / 2;
-    p.z = roundf(p.z * 2) / 2;
+    /* on the snapping grid (half a metre when snapping is off) */
+    float g = ED.snap && ED.snap_move > 0 ? ED.snap_move : 0.5f;
+    p.x = roundf(p.x / g) * g;
+    p.z = roundf(p.z / g) * g;
     return p;
 }
 
