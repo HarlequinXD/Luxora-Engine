@@ -316,6 +316,12 @@ const LxSkyEval *lx_sky_eval(LxScene *s) {
 
 void lx_env_effective(LxScene *s, LxEnvironment *out) {
     *out = s->env;
+    if (s->env.sky_mode == LX_SKY_COLOUR) {
+        /* the background colour is only a backdrop: no sky light for ambient light, reflections, GI or baking */
+        out->sky_zenith = out->sky_horizon = out->ground_color = lx_v3(0, 0, 0);
+        out->ambient_intensity = 0;
+        return;
+    }
     if (s->env.sky_mode != LX_SKY_DAY_NIGHT) return;
     const LxSkyEval *v = lx_sky_eval(s);
     out->sky_zenith = v->zenith;

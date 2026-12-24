@@ -461,7 +461,8 @@ typedef struct LxCharacterController {
 
 typedef enum LxSkyMode {
     LX_SKY_GRADIENT,    /* the zenith / horizon / ground colours below */
-    LX_SKY_DAY_NIGHT    /* a physically based atmosphere, sun, moon, stars and clouds that follow the time of day */
+    LX_SKY_DAY_NIGHT,   /* a physically based atmosphere, sun, moon, stars and clouds that follow the time of day */
+    LX_SKY_COLOUR       /* one flat background colour (background_color): no sun disc and no sky light */
 } LxSkyMode;
 typedef enum LxWeather {
     LX_WEATHER_CLEAR, LX_WEATHER_CLOUDY, LX_WEATHER_RAIN, LX_WEATHER_STORM, LX_WEATHER_SNOW, LX_WEATHER_FOG,
@@ -516,6 +517,8 @@ typedef struct LxEnvironment {
     char thunder_far[LX_THUNDER_FILES][LX_REF_MAX];     /* ...and rumbles for far ones (a missing group uses the other) */
     float thunder_min_distance, thunder_max_distance;   /* metres from the listener a strike can land */
     float thunder_volume;                         /* 0..2 */
+    /* ---- Colour (sky_mode = LX_SKY_COLOUR): the background is this colour; it lights nothing ---- */
+    LxVec3 background_color;
 } LxEnvironment;
 typedef enum LxRainSound { LX_RAIN_SOUND_PROCEDURAL, LX_RAIN_SOUND_CUSTOM, LX_RAIN_SOUND_OFF, LX_RAIN_SOUND_COUNT } LxRainSound;
 

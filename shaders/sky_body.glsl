@@ -224,7 +224,8 @@ void main() {
     vec4 far_p = u.inv_view_proj * vec4(ndc, 1.0, 1.0);
     vec3 dir = normalize(far_p.xyz / far_p.w - u.camera_pos.xyz);
     vec3 c;
-    if (lx_day_night()) c = dn_sky(dir);
+    if (u.sky_params.x < -0.5) c = u.sky_pole.xyz;   // Colour: one flat colour, no sun disc (black in probe captures)
+    else if (lx_day_night()) c = dn_sky(dir);
     else {
         c = lx_sky_radiance(dir);
         if (u.sun_color.w > 0.5) {

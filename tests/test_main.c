@@ -1611,6 +1611,24 @@ static void test_sky(void) {
           ce->cloud_type == e->cloud_type && NEAR(ce->rain, e->rain, 1e-4f),
           "the sky and weather survive saving");
     lx_scene_destroy(c);
+    {   /* the Colour sky: saved and loaded, and it adds no sky light */
+        LxEnvironment keep = *e;
+        e->sky_mode = LX_SKY_COLOUR;
+        e->background_color = lx_v3(0.2f, 0.4f, 0.6f);
+        e->ambient_intensity = 1.5f;
+        char *ct = lx_scene_serialize(s);
+        LxScene *cc = lx_scene_deserialize(ct);
+        lx_free(ct);
+        const LxEnvironment *ccv = lx_scene_environment(cc);
+        CHECK(ccv->sky_mode == LX_SKY_COLOUR && NEAR(ccv->background_color.x, 0.2f, 1e-4f) && NEAR(ccv->background_color.y, 0.4f, 1e-4f) &&
+              NEAR(ccv->background_color.z, 0.6f, 1e-4f), "the Colour sky and its background colour survive saving");
+        lx_scene_destroy(cc);
+        LxEnvironment eff;
+        lx_env_effective(s, &eff);
+        CHECK(eff.ambient_intensity == 0 && eff.sky_zenith.x == 0 && eff.sky_horizon.y == 0 && eff.ground_color.z == 0,
+              "the Colour sky lights nothing: no sky light for ambient, reflections, GI or baking");
+        *e = keep;
+    }
     {   /* thunder: closer, louder and more often as the storm grows; its distance and sounds are settings */
         LxEnvironment keep = *e;
         CHECK(e->thunder_sound == LX_RAIN_SOUND_PROCEDURAL && e->thunder_min_distance < e->thunder_max_distance && NEAR(e->thunder_volume, 1, 1e-6f),

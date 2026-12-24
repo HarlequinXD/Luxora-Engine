@@ -29,6 +29,7 @@ static LxEnvironment default_env(void) {
     e.fog_color = lx_v3(0.7f, 0.78f, 0.88f);
     e.fog_density = 0.0f;
     e.sky_mode = LX_SKY_GRADIENT;
+    e.background_color = lx_v3(0.1f, 0.1f, 0.12f);
     e.time_of_day = 10.0f;
     e.day_length = 24.0f;
     e.latitude = 35.0f;

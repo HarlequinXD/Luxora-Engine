@@ -169,6 +169,7 @@ char *lx_scene_serialize(const LxScene *s) {
                  e->ground_color.z);
     lx_sb_printf(&sb, "ambient = %g\nexposure = %g\nfog_color = %g %g %g\nfog_density = %g\n", e->ambient_intensity, e->exposure,
                  e->fog_color.x, e->fog_color.y, e->fog_color.z, e->fog_density);
+    lx_sb_printf(&sb, "background = %g %g %g\n", e->background_color.x, e->background_color.y, e->background_color.z);
     {   /* the Day-night sky and weather */
         lx_sb_printf(&sb, "sky.mode = %d\nsky.time = %g\nsky.day_length = %g\nsky.latitude = %g\nsky.day_of_year = %g\nsky.heading = %g\n",
                      e->sky_mode, e->time_of_day, e->day_length, e->latitude, e->day_of_year, e->sun_heading);
@@ -249,9 +250,13 @@ static LxEntity deserialize_into(LxScene *s, const char *text, LxEntity attach) 
             else if (!strcmp(k, "exposure")) e->exposure = (float)atof(v);
             else if (!strcmp(k, "fog_color")) e->fog_color = lx_parse_vec3(v);
             else if (!strcmp(k, "fog_density")) e->fog_density = (float)atof(v);
+            else if (!strcmp(k, "background")) e->background_color = lx_parse_vec3(v);
             else if (!strncmp(k, "sky.", 4) || !strncmp(k, "clouds.", 7) || !strncmp(k, "wind.", 5) || !strncmp(k, "weather", 7)) {
                 float f = (float)atof(v);
-                if (!strcmp(k, "sky.mode")) e->sky_mode = atoi(v) == LX_SKY_DAY_NIGHT ? LX_SKY_DAY_NIGHT : LX_SKY_GRADIENT;
+                if (!strcmp(k, "sky.mode")) {
+                    int m = atoi(v);   /* anything unknown reads as Gradient */
+                    e->sky_mode = (m == LX_SKY_DAY_NIGHT || m == LX_SKY_COLOUR) ? m : LX_SKY_GRADIENT;
+                }
                 else if (!strcmp(k, "sky.time")) e->time_of_day = lx_clampf(f, 0, 24);
                 else if (!strcmp(k, "sky.day_length")) e->day_length = lx_maxf(f, 0);
                 else if (!strcmp(k, "sky.latitude")) e->latitude = lx_clampf(f, -90, 90);

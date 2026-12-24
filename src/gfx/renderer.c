@@ -3436,6 +3436,7 @@ static bool probe_render_face(LxScene *s, ProbeSlot *p, int face, VkCommandBuffe
     ubo.view_proj = lx_mat4_mul(proj, view);
     ubo.inv_view_proj = lx_mat4_inverse(ubo.view_proj);
     ubo.camera_pos[0] = eye.x; ubo.camera_pos[1] = eye.y; ubo.camera_pos[2] = eye.z;
+    if (ubo.sky_params[0] < -0.5f) ubo.sky_pole[0] = ubo.sky_pole[1] = ubo.sky_pole[2] = 0.0f;   /* Colour sky: reflections see black, not the backdrop */
     for (int i = 0; i < PROBE_SLOTS; i++) ubo.probe_pos[i][3] = 0.0f;   /* probes never see other probes */
     ubo.refl[1] = 0.0f;
     /* shadows: the cascades follow the main camera; use the widest one for every pixel */
@@ -3599,9 +3600,15 @@ static bool moves_about(LxScene *s, const LxEntityData *d) {
     return false;
 }
 
-/* the Day-night sky, clouds and weather for the shaders (zeros: the Gradient sky) */
+/* the Day-night sky, clouds and weather for the shaders (zeros: the Gradient sky; sky_params.x -1: the Colour sky,
+ * its colour in sky_pole.xyz, which only the Day-night sky otherwise reads) */
 static void sky_fill_ubo(LxScene *s, const LxGraphicsSettings *gs, const LxRenderView *view, SceneUBO *u) {
     const LxEnvironment *e = &s->env;
+    if (e->sky_mode == LX_SKY_COLOUR) {
+        u->sky_params[0] = -1.0f;
+        u->sky_pole[0] = e->background_color.x; u->sky_pole[1] = e->background_color.y; u->sky_pole[2] = e->background_color.z;
+        return;
+    }
     if (e->sky_mode != LX_SKY_DAY_NIGHT) return;
     const LxSkyEval *v = lx_sky_eval(s);
     float ph = e->moon_phase - floorf(e->moon_phase);
@@ -4292,7 +4299,7 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
     /* ---- sun shafts: where the sun is on screen, and how much of it shows ---- */
     float shafts = 0;
     float sun_uv[2] = {0, 0};
-    if (shafts_on && (ubo.sun_color[3] > 0.5f || ubo.sky_params[0] > 0.5f)) {
+    if (shafts_on && ubo.sky_params[0] > -0.5f && (ubo.sun_color[3] > 0.5f || ubo.sky_params[0] > 0.5f)) {   /* no sun in the Colour sky */
         LxVec3 to_sun = ubo.sky_params[0] > 0.5f ? lx_v3(ubo.sky_sun[0], ubo.sky_sun[1], ubo.sky_sun[2])
                                                  : lx_v3(-ubo.sun_dir[0], -ubo.sun_dir[1], -ubo.sun_dir[2]);
         to_sun = lx_norm3(to_sun);

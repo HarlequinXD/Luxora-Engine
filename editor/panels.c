@@ -1782,22 +1782,29 @@ static void lighting_frame(UiNode *body) {
     sec = ed_section(body, UI_ICON_GLOBE, "Sky & Environment (scene)", &g_open_env, NULL);
     g_sky_clock = NULL;
     {
-        static const char *MODES[] = {"Gradient", "Day-night"};
+        static const char *MODES[] = {"Gradient", "Day-night", "Colour"};
         UiNode *mr = ed_prop_row(sec, "Sky Mode");
-        UiNode *md = ui_dropdown(ui, mr, &env->sky_mode, MODES, 2);
+        UiNode *md = ui_dropdown(ui, mr, &env->sky_mode, MODES, 3);
         md->grow = 1;
         md->on_change = sky_mode_changed;
-        lx_strcpy(md->tooltip, sizeof md->tooltip, "Gradient: the colours below. Day-night: a real sky with sun, moon, stars, clouds and weather that follow the clock.");
+        lx_strcpy(md->tooltip, sizeof md->tooltip, "Gradient: the colours below. Day-night: a real sky with sun, moon, stars, clouds and weather that follow the clock. "
+                                                   "Colour: one flat background colour, with no sun and no sky light.");
     }
-    bool dn = env->sky_mode == LX_SKY_DAY_NIGHT;
-    if (!dn) {
-        color_row(sec, "Sky Zenith", &env->sky_zenith.x, 1)->on_change = env_changed;
-        color_row(sec, "Sky Horizon", &env->sky_horizon.x, 1)->on_change = env_changed;
+    bool dn = env->sky_mode == LX_SKY_DAY_NIGHT, flat = env->sky_mode == LX_SKY_COLOUR;
+    if (flat) {
+        UiNode *bg = color_row(sec, "Background Colour", &env->background_color.x, 1);
+        bg->on_change = env_changed;
+        lx_strcpy(bg->tooltip, sizeof bg->tooltip, "The colour behind everything. It doesn't light the scene: only your lights do.");
+    } else {
+        if (!dn) {
+            color_row(sec, "Sky Zenith", &env->sky_zenith.x, 1)->on_change = env_changed;
+            color_row(sec, "Sky Horizon", &env->sky_horizon.x, 1)->on_change = env_changed;
+        }
+        UiNode *grnd = color_row(sec, "Ground", &env->ground_color.x, 1);
+        grnd->on_change = env_changed;
+        if (dn) lx_strcpy(grnd->tooltip, sizeof grnd->tooltip, "The colour of the land in the distance, below the horizon.");
+        slider_row(sec, "Sky Light", &env->ambient_intensity, 0, 3)->on_change = env_changed;
     }
-    UiNode *grnd = color_row(sec, "Ground", &env->ground_color.x, 1);
-    grnd->on_change = env_changed;
-    if (dn) lx_strcpy(grnd->tooltip, sizeof grnd->tooltip, "The colour of the land in the distance, below the horizon.");
-    slider_row(sec, "Sky Light", &env->ambient_intensity, 0, 3)->on_change = env_changed;
     slider_row(sec, "Exposure", &env->exposure, 0.1f, 4)->on_change = env_changed;
     if (!dn) color_row(sec, "Fog Color", &env->fog_color.x, 1)->on_change = env_changed;
     UiNode *fog = float_row(sec, "Fog Density", &env->fog_density, 0.001f, 0, 1);
