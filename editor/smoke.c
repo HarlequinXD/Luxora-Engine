@@ -1769,6 +1769,28 @@ static void s_pick_cancel(void) {
     ed_select(0);
 }
 
+static UiNode *find_drop(UiNode *n, const int *v) {
+    if (!n) return NULL;
+    if (n->type == UI_DROPDOWN && n->i == v) return n;
+    for (UiNode *c = n->first; c; c = c->next) { UiNode *r = find_drop(c, v); if (r) return r; }
+    return NULL;
+}
+static void s_grain_off(void) { if (ED.inspector_tabs) ED.inspector_tabs->tab_index = 1; lx_graphics_settings()->film_grain = ED.project.graphics.film_grain = 0; }
+static void s_grain_on(void) {
+    UiNode *d = find_drop(ED.lighting_panel, &lx_graphics_settings()->grain_style);
+    SMOKE_CHECK(d && d->disabled, "with no grain its style is faded and off");
+    lx_graphics_settings()->film_grain = ED.project.graphics.film_grain = 0.5f;
+    lx_graphics_settings()->grain_style = LX_GRAIN_HORROR;
+}
+static void s_grain_check(void) {
+    UiNode *d = find_drop(ED.lighting_panel, &lx_graphics_settings()->grain_style);
+    SMOKE_CHECK(d && !d->disabled, "...and can be chosen once there is some");
+    smoke_shot("grain_horror.ppm");
+    lx_graphics_settings()->film_grain = ED.project.graphics.film_grain = 0;
+    lx_graphics_settings()->grain_style = LX_GRAIN_MONO;
+    if (ED.inspector_tabs) ED.inspector_tabs->tab_index = 0;
+}
+
 /* the Cutscene workspace: make a film, edit it, undo, play it in the game */
 static void s_cut_open(void) {
     if (!lx_entity_find(ED.scene, "Cube")) lx_spawn_primitive(ED.scene, LX_PRIM_CUBE, "Cube", lx_v3(0, 0.5f, 0));
@@ -1876,6 +1898,9 @@ static const struct { int frame; SmokeFn fn; const char *what; } TPL_STEPS[] = {
     {482, s_cut_playing, "the film plays in the game"},
     {484, s_cut_stop, "stop"},
     {488, s_cut_done, "back to normal"},
+    {490, s_grain_off, "the Rendering tab, no film grain"},
+    {493, s_grain_on, "turn it up, horror style"},
+    {497, s_grain_check, "its settings wake up"},
 };
 static int g_tpl_base = -1;
 
@@ -1898,5 +1923,5 @@ bool ed_smoke_step(int frame) {
             LX_INFO("[smoke] %s", TPL_STEPS[i].what);
             TPL_STEPS[i].fn();
         }
-    return frame - g_tpl_base < 490;
+    return frame - g_tpl_base < 499;
 }

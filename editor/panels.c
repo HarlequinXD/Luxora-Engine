@@ -1518,6 +1518,16 @@ static LxScene *g_lighting_scene;
 static bool g_open_env = true, g_open_gi = true, g_open_shadow = true, g_open_post = true;
 static bool g_open_quality = true, g_open_ao = true, g_open_lens = true, g_open_grade = true, g_open_detail = true;
 
+const char *const ED_GRAIN_STYLES[3] = {"Black and White", "Coloured", "Horror"};
+/* safeguard: with no grain there is nothing to style, so these are faded and off until there is */
+void ed_grain_frame(UiNode *n) {
+    bool off = ED.project.graphics.film_grain <= 0;
+    if (n->disabled == off && n->tooltip[0]) return;
+    n->disabled = off;
+    lx_strcpy(n->tooltip, sizeof n->tooltip, off ? "Turn Film Grain up first"
+              : n->type == UI_DROPDOWN ? "Coloured: red, green and blue speckle. Horror: dirty red grain that crawls in the shadows"
+                                       : "Fine to coarse");
+}
 static void graphics_changed(UiNode *n) {
     LX_UNUSED(n);
     ED.project.graphics = *lx_graphics_settings();
@@ -1956,6 +1966,15 @@ static void lighting_frame(UiNode *body) {
     slider_row(sec, "Vignette", &g->vignette, 0, 1)->on_change = graphics_changed;
     slider_row(sec, "Colour Fringes", &g->chromatic_aberration, 0, 1)->on_change = graphics_changed;
     slider_row(sec, "Film Grain", &g->film_grain, 0, 1)->on_change = graphics_changed;
+    row = ed_prop_row(sec, "Grain Style");
+    UiNode *gs = ui_dropdown(ui, row, &g->grain_style, ED_GRAIN_STYLES, 3);
+    gs->grow = 1;
+    gs->h = 22;
+    gs->on_change = graphics_changed;
+    gs->on_frame = ed_grain_frame;
+    UiNode *gz = slider_row(sec, "Grain Size", &g->grain_size, 1, 4);
+    gz->on_change = graphics_changed;
+    gz->on_frame = ed_grain_frame;
 
     sec = ed_section(body, UI_ICON_MATERIAL, "Colour Grading (project)", &g_open_grade, NULL);
     slider_row(sec, "Contrast", &g->contrast, 0.5f, 2)->on_change = graphics_changed;

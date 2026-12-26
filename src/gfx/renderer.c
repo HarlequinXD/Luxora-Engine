@@ -4324,12 +4324,14 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
     }
 
     /* ---- the final image ---- */
+    /* coloured grain keeps its size to the eye on denser screens */
+    float grain_px = lx_clampf(gs->grain_size, 1.0f, 4.0f) * (gs->grain_style != LX_GRAIN_MONO ? fmaxf(1.0f, (float)rt->h / 1080.0f) : 1.0f);
     float tone_pc[16] = {gs->exposure * env->exposure, bloom ? lx_clampf(gs->bloom_intensity, 0.0f, 1.0f) * 0.15f : 0.0f,
                          shafts > 0.0f ? 1.0f : 0.0f, (float)fmod(lx_time() - R.start_time, 1000.0),
                          lx_clampf(gs->vignette, 0.0f, 1.0f), lx_clampf(gs->film_grain, 0.0f, 1.0f),
                          lx_clampf(gs->chromatic_aberration, 0.0f, 1.0f), (float)rt->w / (float)(rt->h > 0 ? rt->h : 1),
                          gs->contrast > 0.0f ? lx_clampf(gs->contrast, 0.5f, 2.0f) : 1.0f, lx_clampf(gs->saturation, 0.0f, 2.0f),
-                         lx_clampf(gs->temperature, -1.0f, 1.0f), 0, 0, 0, 0, 0};
+                         lx_clampf(gs->temperature, -1.0f, 1.0f), (float)gs->grain_style, grain_px, 0, 0, 0};
     if (target) {
         image_barrier(cmd, rt->ldr.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,

@@ -201,6 +201,12 @@ int main(int argc, char **argv) {
         const char *w = strchr(v, ',');
         if (w) lx_sky_set_weather(ED.scene, (LxWeather)atoi(w + 1), 0);
     }
+    if (ED.has_project && getenv("LUXORA_GRAIN")) {   /* screenshots: "<style 0..2>,<strength>[,<size>]" */
+        LxGraphicsSettings *g = lx_graphics_settings();
+        g->grain_size = 1;
+        sscanf(getenv("LUXORA_GRAIN"), "%d,%f,%f", &g->grain_style, &g->film_grain, &g->grain_size);
+        ED.project.graphics = *g;
+    }
     if (ED.has_project && getenv("LUXORA_SHOW_LIGHTING") && ED.inspector_tabs) ED.inspector_tabs->tab_index = 1;   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_CUTSCENE")) {   /* screenshots: a sample film in the Cutscene workspace; "<mode 0..2>[,<seconds>]" */
         extern void ed_cutscene_demo(void);

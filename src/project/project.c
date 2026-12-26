@@ -72,6 +72,8 @@ LxGraphicsSettings lx_graphics_defaults(int preset) {
     g.godrays_intensity = 1.0f;
     g.vignette = 0.25f;
     g.film_grain = 0.0f;
+    g.grain_style = LX_GRAIN_MONO;
+    g.grain_size = 1.0f;
     g.chromatic_aberration = 0.0f;
     g.contrast = 1.0f;
     g.saturation = 1.0f;
@@ -139,6 +141,7 @@ bool lx_project_save(const LxProject *p) {
                  g->ssr_max_roughness, g->reflection_cards);
     lx_sb_printf(&sb, "ao = %d\nao_radius = %g\nao_intensity = %g\nbloom = %d\nbloom_intensity = %g\ngodrays = %d\ngodrays_intensity = %g\n",
                  g->ao_enabled, g->ao_radius, g->ao_intensity, g->bloom_enabled, g->bloom_intensity, g->godrays_enabled, g->godrays_intensity);
+    lx_sb_printf(&sb, "grain_style = %d\ngrain_size = %g\n", g->grain_style, g->grain_size);
     lx_sb_printf(&sb, "vignette = %g\nfilm_grain = %g\nchromatic_aberration = %g\ncontrast = %g\nsaturation = %g\ntemperature = %g\n",
                  g->vignette, g->film_grain, g->chromatic_aberration, g->contrast, g->saturation, g->temperature);
     const LxPhysicsSettings *ph = &p->physics;
@@ -228,6 +231,8 @@ bool lx_project_load(LxProject *p, const char *root) {
             else if (!strcmp(k, "godrays_intensity")) g->godrays_intensity = f;
             else if (!strcmp(k, "vignette")) g->vignette = f;
             else if (!strcmp(k, "film_grain")) g->film_grain = f;
+            else if (!strcmp(k, "grain_style")) g->grain_style = n >= LX_GRAIN_MONO && n <= LX_GRAIN_HORROR ? n : LX_GRAIN_MONO;
+            else if (!strcmp(k, "grain_size")) g->grain_size = lx_clampf(f, 1, 4);
             else if (!strcmp(k, "chromatic_aberration")) g->chromatic_aberration = f;
             else if (!strcmp(k, "contrast")) g->contrast = f;
             else if (!strcmp(k, "saturation")) g->saturation = f;

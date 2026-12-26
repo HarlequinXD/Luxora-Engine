@@ -2673,6 +2673,7 @@ static void test_project(void) {
     CHECK(!strcmp(q.build.android_package, "com.mystudio.samplegame"), "package id %s", q.build.android_package);
     q.graphics.gi_rays_per_frame = 12345;
     q.graphics.ao_radius = 1.25f; q.graphics.bloom_intensity = 0.6f; q.graphics.godrays_enabled = false; q.graphics.temperature = -0.4f;
+    q.graphics.film_grain = 0.4f; q.graphics.grain_style = LX_GRAIN_HORROR; q.graphics.grain_size = 2.5f;
     q.graphics.vignette = 0.5f; q.graphics.contrast = 1.2f;
     q.audio.speed_of_sound = 340.0f;
     q.build.target = LX_PLATFORM_ANDROID;
@@ -2682,6 +2683,7 @@ static void test_project(void) {
     CHECK(r.graphics.gi_rays_per_frame == 12345 && NEAR(r.audio.speed_of_sound, 340.0f, 1e-3f) && r.build.target == LX_PLATFORM_ANDROID,
           "settings round trip");
     CHECK(NEAR(r.graphics.ao_radius, 1.25f, 1e-4f) && NEAR(r.graphics.bloom_intensity, 0.6f, 1e-4f) && !r.graphics.godrays_enabled &&
+          r.graphics.grain_style == LX_GRAIN_HORROR && NEAR(r.graphics.grain_size, 2.5f, 1e-4f) && NEAR(r.graphics.film_grain, 0.4f, 1e-4f) &&
           NEAR(r.graphics.temperature, -0.4f, 1e-4f) && NEAR(r.graphics.vignette, 0.5f, 1e-4f) && NEAR(r.graphics.contrast, 1.2f, 1e-4f),
           "camera and lens settings round trip");
     CHECK(!r.build.cursor[0] && NEAR(r.build.cursor_size, 32, 1e-4f) && r.build.cursor_mode == 0, "games start with the system arrow");

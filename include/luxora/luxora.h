@@ -1517,6 +1517,11 @@ bool lx_character_grounded(LxScene *s, LxEntity e);
 /* ===================================================================
  *  Rendering + global illumination
  * =================================================================== */
+typedef enum LxGrainStyle {
+    LX_GRAIN_MONO,              /* black and white: classic film */
+    LX_GRAIN_COLOUR,            /* red, green and blue speckle: pushed film, night cameras */
+    LX_GRAIN_HORROR             /* red-heavy, clumpy, strongest in the dark */
+} LxGrainStyle;
 typedef struct LxGraphicsSettings {
     float render_scale;         /* 0.5 .. 2.0 */
     int shadow_resolution;      /* per cascade */
@@ -1555,7 +1560,9 @@ typedef struct LxGraphicsSettings {
     bool godrays_enabled;       /* shafts of light from the sun through gaps (trees, clouds, windows) */
     float godrays_intensity;    /* 0..2 */
     float vignette;             /* 0..1: darker corners */
-    float film_grain;           /* 0..1 */
+    float film_grain;           /* 0..1: how strong */
+    int grain_style;            /* LX_GRAIN_* */
+    float grain_size;           /* 1..4: fine to coarse */
     float chromatic_aberration; /* 0..1: colour fringes towards the edges */
     float contrast;             /* 1 = unchanged */
     float saturation;           /* 1 = unchanged */
