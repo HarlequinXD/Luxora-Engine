@@ -1261,7 +1261,8 @@ void ed_shortcuts_help(void) {
         {"Ctrl+N", "New scene"}, {"Ctrl+P", "Play / Stop"}, {"Ctrl+Shift+P", "Pause"}, {"Ctrl+Alt+P", "Step one frame"},
         {"Ctrl+B / Ctrl+Shift+B", "Build / Build Settings"}, {"Ctrl+Shift+R", "Build and Run"}, {"Esc", "Deselect / close menus"},
         {"1 / 2 / 3 / 4", "Lux Forge: Object / Vertex / Edge / Face mode"}, {"Shift + drag the arrows", "Lux Forge: extrude, then move"},
-        {"Ctrl+A", "Lux Forge: pick all points, edges or faces"}, {"F1", "This window"}};
+        {"Ctrl+A", "Lux Forge: pick all points, edges or faces"}, {"Space / Arrows", "Cutscene: play; step a frame or a shot"}, {"N / K", "Cutscene: new shot / key the picked object"},
+        {"G / F11", "Cutscene: framing guides / full-size picture"}, {"F1", "This window"}};
     UiNode *list = ui_box(ui, body, UI_COL);
     list->grow = 1;
     list->scroll = true;

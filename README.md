@@ -13,7 +13,8 @@ A real-time 3D game engine written in **C11**, rendering with **Vulkan 1.3**, wi
 | **Sound** | Ray-traced acoustics: real speed of sound (delay lines, natural Doppler), occlusion and transmission through materials, early reflections, RT60-driven reverb. WinMM / ALSA / AAudio |
 | **Scale** | Automatic LOD chains, frustum culling, instanced batching (one draw per mesh/LOD/material), data-oriented multithreaded crowds |
 | **Animation** | Skinned meshes on imported skeletons, humanoid avatars that retarget any humanoid clip, and an **Animator graph** (.lxanim): a state machine over animation, with states that play clips or blend trees (1D, 2D directional, 2D cartesian, direct), transitions driven by typed parameters (float/int/bool/trigger) and cross-faded, layers with humanoid bone masks and additive blending, two-bone IK, foot grounding and look-at |
-| **Visual scripting** | **State Graph** (.lxgraph): states, events, variables and a library of over 500 built-in actions across 68 categories. Sub States with Exits and history, parallel regions, global transitions that jump straight into nested states. Edited in a graph view with breadcrumbs, quick add (Tab), an Action Browser, a project-wide Finder, bendable links, breakpoints, a history timeline, watched variables, live link pulses and action progress, and undo |
+| **Cutscenes** | A film editor of its own: the **Cutscene** workspace, with the picture in the middle, a carousel of shots, one timeline and three modes (**Shots**, **Animate**, **Finish**). Shots with real lenses, start-to-end moves, orbits, Look At, handheld and cut / blend / fade transitions; tracks for moving objects, character animation, sound and subtitles; adjustable black bars that keep the film's shape on any screen, previewed on monitor, phone and tablet shapes. Create > Cutscene makes a rig: an object with the Cutscene component and its own camera |
+| **Visual scripting** | **State Graph** (.lxgraph): states, events, variables and a library of over 500 built-in actions across 69 categories. Sub States with Exits and history, parallel regions, global transitions that jump straight into nested states. Edited in a graph view with breadcrumbs, quick add (Tab), an Action Browser, a project-wide Finder, bendable links, breakpoints, a history timeline, watched variables, live link pulses and action progress, and undo |
 | **Input** | Input Manager: named actions/axes bound to keyboard, mouse, gamepads (XInput, Linux joystick, Android) and on-screen touch controls |
 | **Editor** | Project Manager, dockable panels, hierarchy, inspector, content browser, console, audio mixer, scene manager, gizmos, undo/redo, play mode, project/build settings, one-click builds |
 
@@ -98,6 +99,7 @@ src/input/        Input Manager + gamepads + touch controls
 src/crowd/        crowd simulation
 src/scene/        entities, serialization, behaviours, sky and weather
 src/terrain/      chunked terrain: sculpting, paint layers, streaming, grass and scatter
+src/cutscene/     cutscenes: shots, cameras, tracks, black bars
 src/forge/        Lux Forge: meshes modelled in the scene (shapes, extrude, bevel, loops...)
 src/model/        FBX import, skinning, animation, animator graphs, IK
 src/fsm/          State Graph assets, runtime and the built-in action library

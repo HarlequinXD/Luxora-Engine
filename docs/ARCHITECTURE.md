@@ -64,6 +64,14 @@ Two frames are in flight. Per-frame resources (UBO slices, the instance stream, 
 - **Grass and scatter** are made per loaded chunk from the paint: grass as instanced tufts that sway (instance `lm.w = -2`), scatter as prefab instances. Both are generated objects like the chunks.
 - Live GI builds its distance fields from LOD2 of each chunk.
 
+## Cutscenes (src/cutscene, editor/cutscene_editor.c)
+
+- **Component**: a Cutscene lives on an object and is saved in its scene as `cut.` lines, so undo and Play mode cover it like everything else. It holds shots (cameras, one after the other) and tracks (Move keys, Animation / Sound / Subtitle clips). Create > Cutscene makes a rig: that object, with a Film Camera under it that rests at a very low priority until the film plays.
+- **A moment is worked out from its time alone** (`lx_cutscene_evaluate`, `apply_tracks`): nothing carries over from the frame before, so scrubbing, thumbnails and the game all show the same thing.
+- **Playing**: `lx_cutscene_update` runs at the end of `lx_scene_simulate`, after scripts, animation and physics, so the film has the last word. The rig's camera is raised above every other, so the renderer, sound listener and game UI follow it as "the main camera". Black bars, fades and subtitles are drawn by the game UI (`lx_game_ui_film`).
+- **Bars** come from a width-to-height ratio, not a height, so the picture has the same shape on a monitor and a phone.
+- **Editor**: each frame poses the scene at the playhead, draws it, and puts every object back (`lx_cutscene_preview_begin` / `_end`): the scene itself is never changed by looking. Thumbnails are keyed by a hash of what is in them (the shot, and the scene without its cutscenes) and drawn one per frame. Inspector fields edit copies, because the cutscene's arrays move as shots are added.
+
 ## Lux Forge (modelling in the scene)
 
 `src/forge/` (data and operations in `forge.c`, shapes in `forge_shapes.c`, the component in `forge_mesh.c`), with the editor half in `editor/forge_tools.c`.

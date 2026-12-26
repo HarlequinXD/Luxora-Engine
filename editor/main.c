@@ -91,8 +91,9 @@ void ed_set_mode(EdMode mode) {
     ed_panels_forget();
     ed_graph_forget();
     ed_animator_forget();
+    ed_cutscene_forget();
     ED.hierarchy = ED.inspector = ED.viewport = NULL;
-    ED.view_tabs = ED.graph_panel = ED.animator_panel = NULL;
+    ED.view_tabs = ED.graph_panel = ED.animator_panel = ED.cutscene_panel = NULL;
     ED.hierarchy_list = ED.content_grid = ED.content_tree = NULL;
     if (mode == ED_MODE_PROJECT_MANAGER) ed_project_manager_build();
     else ed_build_shell();
@@ -201,6 +202,16 @@ int main(int argc, char **argv) {
         if (w) lx_sky_set_weather(ED.scene, (LxWeather)atoi(w + 1), 0);
     }
     if (ED.has_project && getenv("LUXORA_SHOW_LIGHTING") && ED.inspector_tabs) ED.inspector_tabs->tab_index = 1;   /* screenshots */
+    if (ED.has_project && ED.scene && getenv("LUXORA_CUTSCENE")) {   /* screenshots: a sample film in the Cutscene workspace; "<mode 0..2>[,<seconds>]" */
+        extern void ed_cutscene_demo(void);
+        ed_cutscene_open(0);
+        if (strcmp(getenv("LUXORA_CUTSCENE"), "empty")) {
+            ed_cutscene_demo();
+            ed_cutscene_test("mode", (float)atoi(getenv("LUXORA_CUTSCENE")));
+            const char *at = strchr(getenv("LUXORA_CUTSCENE"), ',');
+            if (at) ed_cutscene_test("time", (float)atof(at + 1));
+        }
+    }
     if (auto_play && ED.has_project) ed_play();
 
     double last = lx_time();

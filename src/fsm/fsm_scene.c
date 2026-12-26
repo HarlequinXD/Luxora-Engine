@@ -245,6 +245,57 @@ static const LxFsmActionDesc A_IV_PERSIST = {"Save Or Load Inventory", "Inventor
     0, 0, LX_FSM_ONCE, iv_persist, iv_persist, NULL};
 
 /* ==========================================================================================
+ *  cutscenes
+ * ========================================================================================== */
+typedef struct { bool sent; } FsmCutWatch;
+static void cu_play_enter(LxFsmCtx *c) {
+    LxEntity e = fsm_obj(c, 0);
+    if (!e || !lx_get_cutscene(c->scene, e)) return;
+    lx_cutscene_play(c->scene, e);
+}
+static void cu_play(LxFsmCtx *c) {
+    FsmCutWatch *w = c->state;
+    if (w->sent) return;
+    LxEntity e = fsm_obj(c, 0);
+    bool has = e && lx_get_cutscene(c->scene, e);
+    if (has && lx_cutscene_playing(c->scene, e)) return;
+    w->sent = true;
+    lx_fsm_finish(c);
+    fsm_send(c, has ? 1 : 2);
+}
+static const LxFsmActionDesc A_CU_PLAY = {"Play Cutscene", "Cutscene",
+    "Plays a cutscene from the start and holds the state until it ends or is skipped.", "play cutscene {0}",
+    {POBJT("Cutscene", "the object with the Cutscene on it"), PEV("Finish Event"), PEV("No Cutscene Event")},
+    sizeof(FsmCutWatch), LX_FSM_A_CONTINUOUS, LX_FSM_EVERY_FRAME, cu_play_enter, cu_play, NULL};
+
+static void cu_stop(LxFsmCtx *c) {
+    LxEntity e = fsm_obj(c, 0);
+    if (!e) return;
+    if (lx_fsm_int(c, 1) == 1) lx_cutscene_stop(c->scene, e);
+    else lx_cutscene_skip(c->scene, e);
+}
+static const LxFsmActionDesc A_CU_STOP = {"Stop Cutscene", "Cutscene",
+    "Ends a cutscene early: skipped to its end, or cut off where it is.", "stop cutscene {0}",
+    {POBJT("Cutscene", "the object with the Cutscene on it"),
+     PENUMT("How", "Skip To End|Stop Here", "0", "Skip To End leaves every object where the film would have left it")},
+    0, 0, LX_FSM_ONCE, cu_stop, cu_stop, NULL};
+
+static void cu_get(LxFsmCtx *c) {
+    LxEntity now = lx_cutscene_current(c->scene);
+    LxEntity e = lx_fsm_is_none(c, 0) ? now : fsm_obj(c, 0);
+    bool on = e && lx_cutscene_playing(c->scene, e);
+    lx_fsm_set_bool(c, 1, on);
+    lx_fsm_set_float(c, 2, on ? lx_cutscene_time(c->scene, e) : 0);
+    lx_fsm_set_object(c, 3, now);
+    fsm_send(c, on ? 4 : 5);
+}
+static const LxFsmActionDesc A_CU_GET = {"Get Cutscene Info", "Cutscene",
+    "Whether a cutscene is playing, and how far through it is.", "cutscene {0}",
+    {POBJNT("Cutscene", "None = whichever is playing"), POPT("Store Is Playing", LX_FSM_BOOL), POPT("Store Time", LX_FSM_FLOAT),
+     POPT("Store Playing Cutscene", LX_FSM_OBJECT), PEV("Playing Event"), PEV("Not Playing Event")},
+    0, 0, LX_FSM_EVERY_FRAME, cu_get, cu_get, NULL};
+
+/* ==========================================================================================
  *  registration
  * ========================================================================================== */
 void fsm_register_scene(void) {
@@ -252,6 +303,7 @@ void fsm_register_scene(void) {
         &A_SN_LOAD, &A_SN_RELOAD, &A_SN_GET, &A_SN_QUIT, &A_SN_APP_INFO,
         &A_SV_SET, &A_SV_GET, &A_SV_HAS, &A_SV_DELETE, &A_SV_GLOBALS,
         &A_CP_SET, &A_CP_RESPAWN,
+        &A_CU_PLAY, &A_CU_STOP, &A_CU_GET,
         &A_IV_CHANGE, &A_IV_COUNT, &A_IV_LIST, &A_IV_PERSIST,
     };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) lx_fsm_register_action(all[i]);

@@ -69,7 +69,7 @@ typedef struct Editor {
     UiNode *inspector_tabs, *inspector, *lighting_panel, *stats_panel;
     UiNode *bottom_tabs, *content_panel, *console_panel, *mixer_panel, *scenes_panel;
     UiNode *viewport;
-    UiNode *view_tabs, *graph_panel, *animator_panel;  /* Scene | State Graph | Animator */
+    UiNode *view_tabs, *graph_panel, *animator_panel, *cutscene_panel;  /* Scene | State Graph | Animator | Cutscene */
     uint64_t hierarchy_hash;
     char hierarchy_search[64];
     LxEntity inspector_entity;
@@ -211,6 +211,25 @@ bool ed_graph_check(char *err, size_t cap);
 void ed_state_graph_section(UiNode *sec, LxEntity e);
 void ed_graph_asset_inspector(UiNode *body, const char *ref);
 void ed_animator_asset_inspector(UiNode *body, const char *ref);
+
+/* cutscene_editor.c: the Cutscene workspace */
+UiNode *ed_cutscene_panel(UiNode *parent);
+LxEntity ed_cutscene_create(void);           /* the rig (Create > Cutscene) */
+void ed_cutscene_open(LxEntity e);
+void ed_cutscene_render(void);
+bool ed_cutscene_keys(void);                 /* true: the workspace took the keyboard */
+bool ed_cutscene_inspector(UiNode *body);    /* fills the Inspector while the workspace is open */
+bool ed_cutscene_has_inspector(void);
+bool ed_cutscene_flying(void);               /* a shot's camera is being flown: one undo step when it lands */
+void ed_cutscene_settings(UiNode *body);
+void ed_cutscene_section(UiNode *sec, LxEntity e);
+void ed_cutscene_forget(void);
+void ed_cutscene_shutdown(void);             /* its pictures are of this project */
+void ed_cutscene_test(const char *what, float v);
+LxCutscene *ed_cutscene_film(void);
+float ed_cutscene_playhead(void);
+/* viewport.c: gizmos and mouse rays in another picture, until the next frame */
+void ed_viewport_borrow(float x, float y, float w, float h, LxMat4 view, LxMat4 proj, LxVec3 eye);
 
 /* windows */
 void ed_project_settings(int category);  /* 0 general, 1 graphics, 2 sound, 3 input, 4 platforms */

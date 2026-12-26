@@ -752,11 +752,14 @@ static int action_index(const char *name) {
     return -1;
 }
 
-bool lx_action_down(const char *n) { int i = action_index(n); return i >= 0 && INP.state[i].down; }
-bool lx_action_pressed(const char *n) { int i = action_index(n); return i >= 0 && INP.state[i].down && !INP.state[i].prev; }
-bool lx_action_released(const char *n) { int i = action_index(n); return i >= 0 && !INP.state[i].down && INP.state[i].prev; }
+/* a cutscene holds the player still: every action and axis reads as nothing */
+static bool g_actions_blocked;
+void lx_input_block_actions(bool on) { g_actions_blocked = on; }
+bool lx_action_down(const char *n) { int i = g_actions_blocked ? -1 : action_index(n); return i >= 0 && INP.state[i].down; }
+bool lx_action_pressed(const char *n) { int i = g_actions_blocked ? -1 : action_index(n); return i >= 0 && INP.state[i].down && !INP.state[i].prev; }
+bool lx_action_released(const char *n) { int i = g_actions_blocked ? -1 : action_index(n); return i >= 0 && !INP.state[i].down && INP.state[i].prev; }
 float lx_axis(const char *n) {
-    int i = action_index(n);
+    int i = g_actions_blocked ? -1 : action_index(n);
     if (i < 0) return 0.0f;
     LxInputAction *a = &lx_input_map()->actions[i];
     return a->is_axis ? INP.state[i].value : (INP.state[i].down ? 1.0f : 0.0f);

@@ -17,6 +17,8 @@ static struct {
     LxMat4 vp, view_m, proj_m;
     LxVec3 eye;
     LxEntity hover_icon;
+    bool borrowed;
+    LxVec4 lent;           /* x, y, w, h */
 } V;
 
 /* The Game view looks through the scene's main camera, in edit mode and while playing. */
@@ -39,21 +41,32 @@ static void editor_view(LxRenderView *rv, int w, int h) {
     rv->clear_color = lx_v4(0.1f, 0.1f, 0.12f, 1);
 }
 
+/* the picture being pointed at: the Scene view, or one lent to another panel (the Cutscene workspace) */
+static LxVec4 view_rect(void) { return V.borrowed ? V.lent : lx_v4(V.view->x, V.view->y, V.view->cw, V.view->ch); }
+void ed_viewport_borrow(float x, float y, float w, float h, LxMat4 view, LxMat4 proj, LxVec3 eye) {
+    V.borrowed = true;
+    V.lent = lx_v4(x, y, w, h);
+    V.view_m = view;
+    V.proj_m = proj;
+    V.vp = lx_mat4_mul(proj, view);
+    V.eye = eye;
+}
+
 static bool to_screen(LxVec3 p, LxVec2 *out) {
     LxVec4 c = lx_mat4_v4(V.vp, lx_v4(p.x, p.y, p.z, 1));
     if (c.w <= 1e-4f) return false;
-    UiNode *n = V.view;
-    out->x = n->x + (c.x / c.w * 0.5f + 0.5f) * n->cw;
-    out->y = n->y + (1.0f - (c.y / c.w * 0.5f + 0.5f)) * n->ch;
+    LxVec4 r = view_rect();
+    out->x = r.x + (c.x / c.w * 0.5f + 0.5f) * r.z;
+    out->y = r.y + (1.0f - (c.y / c.w * 0.5f + 0.5f)) * r.w;
     return true;
 }
 
 bool ed_viewport_to_screen(LxVec3 p, LxVec2 *out) { return V.view && to_screen(p, out); }   /* UI coordinates */
 
 static LxRay mouse_ray(void) {
-    UiNode *n = V.view;
+    LxVec4 n = view_rect();
     LxVec2 m = lx_mouse_pos();
-    float nx = (m.x - n->x) / lx_maxf(1, n->cw) * 2.0f - 1.0f, ny = 1.0f - (m.y - n->y) / lx_maxf(1, n->ch) * 2.0f;
+    float nx = (m.x - n.x) / lx_maxf(1, n.z) * 2.0f - 1.0f, ny = 1.0f - (m.y - n.y) / lx_maxf(1, n.w) * 2.0f;
     LxMat4 inv = lx_mat4_inverse(V.vp);
     LxVec4 a = lx_mat4_v4(inv, lx_v4(nx, ny, -1, 1)), b = lx_mat4_v4(inv, lx_v4(nx, ny, 1, 1));
     LxVec3 pa = lx_scale3(lx_v3(a.x, a.y, a.z), 1.0f / a.w), pb = lx_scale3(lx_v3(b.x, b.y, b.z), 1.0f / b.w);
@@ -292,6 +305,7 @@ static void viewport_frame(UiNode *n) {
     if (!ED.scene) return;
     UiCtx *ui = ED.ui;
     V.view = n;
+    V.borrowed = false;
     LxRenderView rv;
     editor_view(&rv, (int)n->cw, (int)n->ch);
     bool game = showing_game();
@@ -859,6 +873,7 @@ UiNode *ed_viewport_panel(UiNode *parent) {
 }
 
 void ed_render(void) {
+    if (ED.scene && ED.view_tabs && ED.view_tabs->tab_index == 3) { ed_cutscene_render(); return; }
     if (!ED.scene || !V.view || V.view->cw < 8 || V.view->ch < 8) return;
     if (ED.view_tabs && ED.view_tabs->tab_index != 0) return;   /* the State Graph tab is showing */
     int w = (int)V.view->cw, h = (int)V.view->ch;

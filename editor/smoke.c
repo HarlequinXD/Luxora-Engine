@@ -8,6 +8,52 @@
 #include "anim_editor.h"
 
 typedef void (*SmokeFn)(void);
+
+/* a short film of the sample scene, for screenshots (LUXORA_CUTSCENE) and the smoke test */
+static LxShotPose look_from(LxVec3 eye, LxVec3 at, float mm) {
+    LxShotPose p = {eye, lx_quat_to_euler_deg(lx_quat_look(lx_sub3(at, eye), lx_v3(0, 1, 0))), mm};
+    return p;
+}
+void ed_cutscene_demo(void) {
+    ed_cutscene_test("new", 0);
+    LxCutscene *c = ed_cutscene_film();
+    if (!c) return;
+    c->shots[0].a = c->shots[0].b = look_from(lx_v3(-6, 1.2f, 7), lx_v3(0, 1, 0), 24);
+    lx_strcpy(c->shots[0].name, LX_NAME_MAX, "Arrival");
+    c->shots[0].cut = LX_CUT_FADE;
+    c->shots[0].length = 4;
+    static const char *names[] = {"The sphere", "Round the cube", "Long lens", "Last look"};
+    const LxShotPose poses[] = {look_from(lx_v3(-3.5f, 1.4f, 3.2f), lx_v3(-1.6f, 0.9f, 0), 50), look_from(lx_v3(2.5f, 1.8f, 3.5f), lx_v3(0, 0.6f, 0), 35),
+                                look_from(lx_v3(-8, 2, 9), lx_v3(2, 1.4f, -1), 85), look_from(lx_v3(5, 5, 9), lx_v3(0, 0.5f, 0), 28)};
+    for (int i = 0; i < 4; i++) {
+        int k = lx_cutscene_add_shot(c, -1, &poses[i]);
+        lx_strcpy(c->shots[k].name, LX_NAME_MAX, names[i]);
+        c->shots[k].length = 2.5f + (float)(i % 2);
+    }
+    c->shots[1].move = LX_SHOT_MOVE;
+    c->shots[1].b.position = lx_v3(-2.8f, 1.1f, 2.0f);
+    c->shots[2].move = LX_SHOT_ORBIT;
+    lx_strcpy(c->shots[2].look_at, LX_NAME_MAX, "Cube");
+    c->shots[2].cut = LX_CUT_BLEND;
+    c->shots[4].cut = LX_CUT_FADE;
+    c->out = LX_CUT_FADE;
+    int t = lx_cutscene_add_track(c, LX_TRACK_MOVE, "Cube");
+    LxEntity cube = lx_entity_find(ED.scene, "Cube");
+    LxCutKey k = {1, LX_EASE_IN_OUT, lx_entity_position(ED.scene, cube), {0, 0, 0}, {1, 1, 1}};
+    lx_cutscene_set_key(&c->tracks[t], &k);
+    k.time = 5; k.position.y += 1.2f; k.euler.y = 90;
+    lx_cutscene_set_key(&c->tracks[t], &k);
+    k.time = 9;
+    lx_cutscene_set_key(&c->tracks[t], &k);
+    t = lx_cutscene_add_track(c, LX_TRACK_SUBTITLE, "");
+    LxCutClip a = {1, 2.5f, 1, 1, 0, "Nobody had been here for years."}, b = {5, 3, 1, 1, 0, "So who left the light on?"};
+    lx_cutscene_add_clip(&c->tracks[t], &a);
+    lx_cutscene_add_clip(&c->tracks[t], &b);
+    ed_mark_changed();
+    ed_commit();
+    ed_cutscene_test("shot", 1);
+}
+
 int ed_smoke_failures;
 
 /* A failed check goes to the log, and - when this is running on CI - out as a workflow command as well.
@@ -1723,6 +1769,63 @@ static void s_pick_cancel(void) {
     ed_select(0);
 }
 
+/* the Cutscene workspace: make a film, edit it, undo, play it in the game */
+static void s_cut_open(void) {
+    if (!lx_entity_find(ED.scene, "Cube")) lx_spawn_primitive(ED.scene, LX_PRIM_CUBE, "Cube", lx_v3(0, 0.5f, 0));
+    ed_cutscene_open(0);
+}
+static void s_cut_demo(void) {
+    if (!ed_cutscene_film()) ed_cutscene_demo();
+    LxCutscene *c = ed_cutscene_film();
+    SMOKE_CHECK(c && c->shot_count == 5, "a cutscene with five shots");
+    LxEntity rig = lx_entity_find(ED.scene, "Cutscene");
+    SMOKE_CHECK(rig && lx_get_cutscene(ED.scene, rig) && lx_cutscene_camera(ED.scene, rig), "the rig is an object with a cutscene and its own camera");
+    SMOKE_CHECK(ED.hierarchy->hidden && ED.bottom_tabs->hidden, "the editor makes room for the film");
+}
+static void s_cut_edit(void) {
+    LxCutscene *c = ed_cutscene_film();
+    if (!c) return;
+    float len = lx_cutscene_length(c), key = c->tracks[0].keys[1].time;
+    ed_cutscene_test("shot", 0);
+    ed_cutscene_test("length", c->shots[0].length + 2);
+    SMOKE_CHECK(fabsf(lx_cutscene_length(c) - len - 2) < 1e-3f && fabsf(c->tracks[0].keys[1].time - key - 2) < 1e-3f, "a longer shot moves what comes after it");
+    ed_undo();
+}
+static void s_cut_undone(void) {
+    LxCutscene *c = ed_cutscene_film();
+    SMOKE_CHECK(c && fabsf(c->shots[0].length - 4) < 1e-3f, "undo puts the length back, and the film is still open");
+    ed_cutscene_test("shot", 1);
+    ed_cutscene_test("duplicate", 0);
+    SMOKE_CHECK(c && c->shot_count == 6, "duplicate a shot");
+    ed_cutscene_test("delete", 0);
+    SMOKE_CHECK(c && c->shot_count == 5, "...and delete it");
+    ed_cutscene_test("quick", 0);
+    ed_cutscene_test("mode", 1);
+    ed_cutscene_test("time", 3);
+    ed_cutscene_test("key", 0);
+    SMOKE_CHECK(c && c->tracks[0].key_count == 4, "key an object at the playhead");
+}
+static void s_cut_finish(void) { ed_cutscene_test("mode", 2); ed_cutscene_test("clip", 1); }
+static void s_cut_shot(void) { smoke_shot("cutscene.ppm"); ed_cutscene_test("film", 0); ed_cutscene_test("screen", 1); ed_cutscene_test("cinema", 1); }
+static void s_cut_play(void) {
+    ed_cutscene_test("cinema", 0);
+    LxCutscene *c = ed_cutscene_film();
+    if (c) c->play_on_start = true;
+    ed_play();
+    SMOKE_CHECK(ED.view_tabs->tab_index == 0, "Play watches the film in the game");
+}
+static void s_cut_playing(void) {
+    LxEntity e = lx_cutscene_current(ED.scene);
+    SMOKE_CHECK(e && lx_scene_main_camera(ED.scene) == lx_cutscene_camera(ED.scene, e), "the game is filmed by the cutscene's camera");
+    smoke_shot("cutscene_game.ppm");
+}
+static void s_cut_stop(void) { ed_stop(); }
+static void s_cut_done(void) {
+    LxEntity cam = lx_scene_main_camera(ED.scene);
+    SMOKE_CHECK(!lx_cutscene_current(ED.scene) && cam && lx_get_camera(ED.scene, cam)->priority > LX_CUTSCENE_CAMERA_REST, "Stop: the game's own camera again");
+    SMOKE_CHECK(!ED.hierarchy->hidden && !ED.bottom_tabs->hidden, "...and the panels are back");
+}
+
 static const struct { int frame; SmokeFn fn; const char *what; } TPL_STEPS[] = {
     {0, s_tpl_close, "close the project"},
     {4, s_tpl_dialog, "New Project"},
@@ -1763,6 +1866,16 @@ static const struct { int frame; SmokeFn fn; const char *what; } TPL_STEPS[] = {
     {406, s_pick_mesh, "click its Mesh slot"},
     {420, s_pick_mesh_shot, "picture of the mesh picker"},
     {422, s_pick_cancel, "Cancel"},
+    {426, s_cut_open, "open the Cutscene workspace"},
+    {429, s_cut_demo, "make a film"},
+    {434, s_cut_edit, "trim a shot, undo"},
+    {437, s_cut_undone, "shots and keys"},
+    {441, s_cut_finish, "the Finish mode, a subtitle picked"},
+    {460, s_cut_shot, "picture of the workspace"},
+    {464, s_cut_play, "play the game"},
+    {482, s_cut_playing, "the film plays in the game"},
+    {484, s_cut_stop, "stop"},
+    {488, s_cut_done, "back to normal"},
 };
 static int g_tpl_base = -1;
 
@@ -1785,5 +1898,5 @@ bool ed_smoke_step(int frame) {
             LX_INFO("[smoke] %s", TPL_STEPS[i].what);
             TPL_STEPS[i].fn();
         }
-    return frame - g_tpl_base < 424;
+    return frame - g_tpl_base < 490;
 }

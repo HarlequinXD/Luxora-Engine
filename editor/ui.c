@@ -587,6 +587,24 @@ void ui_draw_icon(UiCtx *ui, UiIcon icon, float x, float y, float s, uint32_t c)
         ui_draw_triangle(ui, P(0.18f, 0.18f), P(0.62f, 0.5f), P(0.18f, 0.82f), c);
         ui_draw_rect(ui, x + s * 0.66f, y + s * 0.18f, s * 0.15f, s * 0.64f, c, 0);
         break;
+    case UI_ICON_FILM:   /* a clapperboard */
+        ui_draw_rect(ui, x + s * 0.08f, y + s * 0.4f, s * 0.84f, s * 0.48f, c, s * 0.06f);
+        ui_draw_rect(ui, x + s * 0.08f, y + s * 0.14f, s * 0.84f, s * 0.2f, c2, s * 0.04f);
+        for (int i = 0; i < 3; i++) {
+            float a = 0.16f + (float)i * 0.27f;
+            ui_draw_triangle(ui, P(a, 0.34f), P(a + 0.09f, 0.14f), P(a + 0.2f, 0.14f), c);
+            ui_draw_triangle(ui, P(a, 0.34f), P(a + 0.2f, 0.14f), P(a + 0.11f, 0.34f), c);
+        }
+        break;
+    case UI_ICON_KEY:   /* an animation key */
+        ui_draw_triangle(ui, P(0.12f, 0.5f), P(0.5f, 0.12f), P(0.88f, 0.5f), c);
+        ui_draw_triangle(ui, P(0.12f, 0.5f), P(0.88f, 0.5f), P(0.5f, 0.88f), c2);
+        break;
+    case UI_ICON_SUBTITLE:
+        ui_draw_border(ui, x + s * 0.06f, y + s * 0.16f, s * 0.88f, s * 0.68f, c, s * 0.1f, t);
+        ui_draw_rect(ui, x + s * 0.2f, y + s * 0.5f, s * 0.6f, t * 1.2f, c, 0);
+        ui_draw_rect(ui, x + s * 0.3f, y + s * 0.66f, s * 0.4f, t * 1.2f, c, 0);
+        break;
     case UI_ICON_CAMERA:
         ui_draw_rect(ui, x + s * 0.06f, y + s * 0.3f, s * 0.6f, s * 0.44f, c, s * 0.06f);
         ui_draw_triangle(ui, P(0.66f, 0.52f), P(0.94f, 0.3f), P(0.94f, 0.74f), c);
@@ -1367,7 +1385,8 @@ static void layout_children(UiCtx *ui, UiNode *n) {
         float total = n->dir == UI_ROW ? iw : ih;
         float mn = lx_minf(S(ui, n->split_min), total * 0.45f);
         float first = lx_clampf(total * n->split, mn, total - mn - div);
-        if (!b) { layout(ui, a, ix, iy, iw, ih); return; }
+        if (!b || b->hidden) { layout(ui, a, ix, iy, iw, ih); return; }
+        if (a->hidden) { layout(ui, b, ix, iy, iw, ih); return; }
         if (n->dir == UI_ROW) {
             layout(ui, a, ix, iy, first, ih);
             layout(ui, b, ix + first + div, iy, iw - first - div, ih);
@@ -1488,7 +1507,7 @@ static UiNode *hit(UiNode *n, LxVec2 p) {
 }
 
 static bool split_divider_hit(UiCtx *ui, UiNode *n, LxVec2 p) {
-    if (n->type != UI_SPLIT || !n->first || !n->first->next) return false;
+    if (n->type != UI_SPLIT || !n->first || !n->first->next || n->first->hidden || n->first->next->hidden) return false;
     UiNode *a = n->first;
     float grab = S(ui, 4);
     if (n->dir == UI_ROW) return p.x >= a->x + a->cw - grab && p.x <= a->x + a->cw + S(ui, 4) + grab && p.y >= n->y && p.y < n->y + n->ch;
@@ -2334,7 +2353,7 @@ static void draw_node(UiCtx *ui, UiNode *n) {
         break;
     }
     case UI_SPLIT: {
-        if (n->first && n->first->next) {
+        if (n->first && n->first->next && !n->first->hidden && !n->first->next->hidden) {
             UiNode *a = n->first;
             bool hot = ui->hot == n || ui->active == n;
             uint32_t c = hot ? t->accent : t->window;

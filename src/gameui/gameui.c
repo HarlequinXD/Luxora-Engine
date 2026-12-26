@@ -71,6 +71,8 @@ static struct {
     int npopup;
     char objective[160];
     struct { LxVec4 color; double start; float seconds; } flash;
+    LxFilmOverlay film;
+    bool film_on;
     bool drawn;
 } OV;
 
@@ -458,12 +460,67 @@ void lx_ui_flash(LxVec4 color, float seconds) {
 void lx_ui_overlays_clear(void) { memset(&OV, 0, sizeof OV); }
 
 static uint32_t with_alpha(uint32_t c, float a) { return (c & 0x00ffffffu) | ((uint32_t)(((c >> 24) & 255) * lx_clampf(a, 0, 1)) << 24); }
+void lx_game_ui_film(const LxFilmOverlay *f) {
+    OV.film_on = f != NULL;
+    if (f) OV.film = *f;
+}
+
+/* one line of a subtitle, centred, with a soft edge so it reads over any picture */
+static void film_line(const char *text, float cx, float y, float size, float alpha) {
+    float w = lx_ui_text_width(size, text);
+    uint32_t dark = with_alpha(LX_RGBA(0, 0, 0, 220), alpha);
+    for (int i = 0; i < 4; i++) lx_ui_text(cx - w * 0.5f + (i & 1 ? 2.0f : -2.0f), y + (i & 2 ? 2.0f : -1.0f), size, dark, "%s", text);
+    lx_ui_text(cx - w * 0.5f, y, size, with_alpha(LX_RGBA(245, 245, 240, 255), alpha), "%s", text);
+}
+
+/* a cutscene's black bars, fade and subtitles */
+static void draw_film(void) {
+    const LxFilmOverlay *f = &OV.film;
+    if (f->hide_hud) G.vc = G.ic = G.cc = 0;   /* the game's own UI is left out of the film */
+    LxVec2 cs = lx_ui_canvas_size();
+    float top, side;
+    lx_cutscene_bars(cs.y > 0 ? cs.x / cs.y : 1, f->film_aspect, f->bars, f->side_bars, &top, &side);
+    if (f->black > 0) lx_ui_rect(0, 0, cs.x, cs.y, LX_RGBA(0, 0, 0, (int)(lx_clampf(f->black, 0, 1) * 255)), 0);
+    float bar = top * cs.y, bar_w = side * cs.x;
+    if (bar > 0) { lx_ui_rect(0, 0, cs.x, bar, 0xff000000u, 0); lx_ui_rect(0, cs.y - bar, cs.x, bar, 0xff000000u, 0); }
+    if (bar_w > 0) { lx_ui_rect(0, 0, bar_w, cs.y, 0xff000000u, 0); lx_ui_rect(cs.x - bar_w, 0, bar_w, cs.y, 0xff000000u, 0); }
+    if (f->subtitle[0] && f->subtitle_alpha > 0) {
+        float size = 38, lh = size * 1.25f, room = (cs.x - 2 * bar_w) * 0.8f;
+        G.font = LX_FONT_BOLD;
+        char a[LX_REF_MAX], b[LX_REF_MAX] = "";
+        lx_strcpy(a, sizeof a, f->subtitle);
+        if (lx_ui_text_width(size, a) > room) {   /* two lines, broken at the space nearest the middle */
+            int n = (int)strlen(a), best = -1;
+            for (int i = 0; i < n; i++) if (a[i] == ' ' && (best < 0 || abs(i - n / 2) < abs(best - n / 2))) best = i;
+            if (best > 0) { lx_strcpy(b, sizeof b, a + best + 1); a[best] = 0; }
+        }
+        float wide = lx_maxf(lx_ui_text_width(size, a), b[0] ? lx_ui_text_width(size, b) : 0);
+        if (wide > room && wide > 0) { size *= room / wide; lh = size * 1.25f; }
+        float h = b[0] ? lh * 2 : lh;
+        /* in the bottom bar when it fits there, else just above it */
+        float y = bar >= h + 16 ? cs.y - bar + (bar - h) * 0.5f : cs.y - bar - h - 36;
+        film_line(a, cs.x * 0.5f, y, size, f->subtitle_alpha);
+        if (b[0]) film_line(b, cs.x * 0.5f, y + lh, size, f->subtitle_alpha);
+    }
+    if (f->skip > 0) {
+        float w = 190, x = cs.x - w - 48, y = 44;
+        G.font = LX_FONT_BOLD;
+        lx_ui_text(x, y, 26, LX_RGBA(255, 255, 255, 230), "Hold to skip");
+        lx_ui_rect(x, y + 38, w, 5, LX_RGBA(255, 255, 255, 60), 2.5f);
+        lx_ui_rect(x, y + 38, w * lx_clampf(f->skip, 0, 1), 5, LX_RGBA(255, 255, 255, 240), 2.5f);
+    }
+}
+
 static void draw_overlays(void) {
     double now = lx_time();
     LxUiAnchor anchor = G.anchor;
     LxUiFont font = G.font;
     G.anchor = LX_ANCHOR_TOP_LEFT;
     LxVec2 cs = lx_ui_canvas_size();
+    if (OV.film_on) {
+        draw_film();
+        if (OV.film.hide_hud) { G.anchor = anchor; G.font = font; return; }
+    }
     /* floating text rises and fades */
     int keep = 0;
     for (int i = 0; i < OV.npopup; i++) {
@@ -549,7 +606,7 @@ void lx_game_ui_geometry(LxGameUiGeometry *out) {
     if (!G.touch_drawn && ready()) {   /* on-screen touch controls, over the game's own UI */
         G.touch_drawn = true;
         LxUiAnchor a = G.anchor;
-        lx_input_emit_touch_controls();
+        if (!(OV.film_on && OV.film.lock)) lx_input_emit_touch_controls();
         G.anchor = a;
     }
     /* a custom mouse pointer (Set Cursor): the system's own pointer where the platform can (it moves with no lag),

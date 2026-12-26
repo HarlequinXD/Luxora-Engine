@@ -270,12 +270,14 @@ void lx_scene_simulate(LxScene *s, float real_dt) {
     lx_scene_update_transforms(s);
     lx_physics_simulate(s, dt);
     late_update(s, dt);
+    lx_cutscene_update(s, dt, real_dt);   /* last: a film has the final say over what it moves */
     s->in_update = false;
     lx_gameplay_end_frame(s);
     lx_scene_update_transforms(s);
 }
 
 void lx_scene_stop_simulation(LxScene *s) {
+    lx_cutscene_scene_stop(s);
     for (int i = 1; i < s->count; i++) {
         LxEntityData *d = &s->entities[i];
         if (!d->alive) continue;

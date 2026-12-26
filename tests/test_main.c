@@ -4481,6 +4481,174 @@ static void test_state_graph(void) {
 #include "test_fsm.c"
 
 /* LUXORA_TEST=<part of a name> runs only the tests whose names contain it */
+/* ---------------- cutscenes ---------------- */
+static void test_cutscene(void) {
+    printf("cutscenes\n");
+    LxScene *s = lx_scene_create_default("Film");
+    LxEntity cube = lx_entity_find(s, "Cube"), game = lx_scene_main_camera(s);
+    LxVec3 cube_home = lx_entity_position(s, cube);
+    LxEntity e = lx_entity_create(s, "Opening");
+    LxCutscene *c = lx_add_cutscene(s, e);
+    LxShotPose p = {{0, 2, -10}, {0, 0, 0}, 50};
+    lx_cutscene_add_shot(c, -1, &p);
+    p.position = lx_v3(10, 2, 0);
+    lx_cutscene_add_shot(c, -1, &p);
+    p.position = lx_v3(0, 5, 0);
+    lx_cutscene_add_shot(c, 1, &p);   /* in the middle */
+    CHECK(c->shot_count == 3 && NEAR(c->shots[1].a.position.y, 5, 1e-4f), "a shot goes in where it's asked to");
+    CHECK(strcmp(c->shots[0].name, c->shots[1].name) && strcmp(c->shots[1].name, c->shots[2].name), "shots get their own names");
+    lx_cutscene_move_shot(c, 1, 2);
+    CHECK(NEAR(c->shots[2].a.position.y, 5, 1e-4f) && NEAR(c->shots[1].a.position.x, 10, 1e-4f), "shots can be put in another order");
+    c->shots[0].length = 2; c->shots[1].length = 4; c->shots[2].length = 1;
+    CHECK(NEAR(lx_cutscene_length(c), 7, 1e-4f), "the film is as long as its shots");
+    CHECK(lx_cutscene_shot_at(c, 1.99f) == 0 && lx_cutscene_shot_at(c, 2.0f) == 1 && lx_cutscene_shot_at(c, 99) == 2, "which shot is on at a moment");
+    /* moves */
+    c->shots[0].move = LX_SHOT_MOVE;
+    c->shots[0].ease = LX_EASE_LINEAR;
+    c->shots[0].b = c->shots[0].a;
+    c->shots[0].b.position.z = -2;
+    c->shots[0].b.lens_mm = 100;
+    LxCutsceneFrame f;
+    lx_cutscene_evaluate(s, c, 1, &f);
+    CHECK(NEAR(f.position.z, -6, 1e-3f) && NEAR(f.lens_mm, 75, 1e-2f), "half way through a move the camera and lens are half way");
+    CHECK(NEAR(lx_fov_to_lens(lx_lens_to_fov(35)), 35, 1e-2f) && NEAR(lx_lens_to_fov(24), 53.13f, 0.05f), "lenses and fields of view agree");
+    /* looking at something, and going round it */
+    LxShot *h = &c->shots[1];
+    lx_strcpy(h->look_at, sizeof h->look_at, "Cube");
+    lx_cutscene_evaluate(s, c, 3, &f);
+    LxVec3 want = lx_norm3(lx_sub3(lx_entity_world_position(s, cube), f.position)), fwd = lx_quat_rotate(f.rotation, lx_v3(0, 0, 1));
+    CHECK(lx_dot3(want, fwd) > 0.9999f, "a look-at camera points at its object");
+    h->move = LX_SHOT_ORBIT;
+    h->orbit = 90;
+    h->ease = LX_EASE_LINEAR;
+    lx_cutscene_evaluate(s, c, 2, &f);
+    LxVec3 at = lx_entity_world_position(s, cube), r0 = lx_sub3(f.position, at);
+    lx_cutscene_evaluate(s, c, 5.999f, &f);
+    LxVec3 r1 = lx_sub3(f.position, at);
+    CHECK(NEAR(lx_len3(r0), lx_len3(r1), 1e-2f), "an orbit keeps its distance");
+    r0.y = r1.y = 0;
+    CHECK(fabsf(lx_dot3(lx_norm3(r0), lx_norm3(r1))) < 0.01f && lx_cross3(r0, r1).y < 0, "...and turns 90 degrees, clockwise from above");
+    fwd = lx_quat_rotate(f.rotation, lx_v3(0, 0, 1));
+    CHECK(lx_dot3(lx_norm3(lx_sub3(at, f.position)), fwd) > 0.9999f, "...still looking at it");
+    h->follow = true;
+    h->follow_from = at;
+    lx_cutscene_evaluate(s, c, 2, &f);
+    LxVec3 before = f.position;
+    lx_entity_set_position(s, cube, lx_add3(cube_home, lx_v3(3, 0, 0)));
+    lx_cutscene_evaluate(s, c, 2, &f);
+    CHECK(NEAR(f.position.x - before.x, 3, 1e-3f), "a following camera travels with its object");
+    lx_entity_set_position(s, cube, cube_home);
+    h->follow = false;
+    /* getting from shot to shot */
+    h->cut = LX_CUT_FADE;
+    h->cut_time = 1;
+    lx_cutscene_evaluate(s, c, 2, &f);
+    CHECK(NEAR(f.black, 1, 1e-3f), "a fade is black at the cut");
+    lx_cutscene_evaluate(s, c, 1.75f, &f);
+    CHECK(NEAR(f.black, 0.5f, 1e-2f), "...half way there a quarter second before");
+    lx_cutscene_evaluate(s, c, 2.6f, &f);
+    CHECK(f.black == 0, "...and gone after its time");
+    h->cut = LX_CUT_BLEND;
+    lx_cutscene_evaluate(s, c, 2, &f);
+    CHECK(NEAR(f.position.z, -2, 1e-2f), "a blend starts where the shot before ended");
+    /* the black bars */
+    float top, side;
+    lx_cutscene_bars(16.0f / 9, 2.39f, 1, false, &top, &side);
+    CHECK(NEAR((16.0f / 9) / (1 - 2 * top), 2.39f, 1e-3f) && side == 0, "bars leave a picture of exactly the film's shape");
+    lx_cutscene_bars(3.0f, 2.39f, 1, false, &top, &side);
+    CHECK(top == 0 && side == 0, "a screen wider than the film has no bars...");
+    lx_cutscene_bars(3.0f, 2.39f, 1, true, &top, &side);
+    CHECK(top == 0 && NEAR(3.0f * (1 - 2 * side), 2.39f, 1e-3f), "...unless they may go at the sides");
+    c->bars_time = 1;
+    lx_cutscene_evaluate(s, c, 0, &f);
+    CHECK(f.bars == 0, "the bars slide in");
+    lx_cutscene_evaluate(s, c, 3, &f);
+    CHECK(f.bars == 1, "...and stay");
+    /* tracks */
+    int ti = lx_cutscene_add_track(c, LX_TRACK_MOVE, "Cube");
+    LxCutTrack *t = &c->tracks[ti];
+    LxCutKey k = {4, LX_EASE_LINEAR, {4, 0, 0}, {0, 90, 0}, {1, 1, 1}};
+    lx_cutscene_set_key(t, &k);
+    k.time = 0; k.position.x = 0; k.euler.y = 0;
+    lx_cutscene_set_key(t, &k);
+    CHECK(t->key_count == 2 && t->keys[0].time == 0, "keys are kept in time order");
+    lx_cutscene_set_key(t, &k);
+    CHECK(t->key_count == 2, "a key at the same moment replaces the one there");
+    ti = lx_cutscene_add_track(c, LX_TRACK_SUBTITLE, NULL);
+    LxCutTrack *w = &c->tracks[ti];
+    LxCutClip q = {1, 2, 1, 1, 0, "It begins."};
+    lx_cutscene_add_clip(w, &q);
+    lx_cutscene_evaluate(s, c, 2, &f);
+    CHECK(!strcmp(f.subtitle, "It begins.") && f.subtitle_alpha == 1, "a subtitle shows during its clip");
+    lx_cutscene_evaluate(s, c, 3.5f, &f);
+    CHECK(!f.subtitle[0], "...and not after");
+    /* the editor's preview leaves the scene as it was */
+    char *was = lx_scene_serialize(s);
+    LxCutPreview *pv = lx_cutscene_preview_begin(s, c, 2);
+    CHECK(NEAR(lx_entity_position(s, cube).x, 2, 1e-3f) && NEAR(lx_entity_euler(s, cube).y, 45, 1e-2f), "the preview poses objects as the film has them");
+    lx_cutscene_preview_end(s, pv);
+    char *now = lx_scene_serialize(s);
+    CHECK(!strcmp(was, now), "...and puts every one back");
+    lx_free(now);
+    /* saving */
+    LxScene *s2 = lx_scene_deserialize(was);
+    now = lx_scene_serialize(s2);
+    CHECK(!strcmp(was, now), "a cutscene saves and loads unchanged");
+    lx_free(now);
+    lx_scene_destroy(s2);
+    lx_free(was);
+    LxEntity copy = lx_entity_duplicate(s, e);
+    LxCutscene *cc = lx_get_cutscene(s, copy);
+    CHECK(cc && cc != c && cc->shots != c->shots && cc->shot_count == 3 && cc->tracks[0].keys != c->tracks[0].keys, "a copy has its own shots and keys");
+    lx_entity_destroy(s, copy);
+    /* playing it in the game */
+    c = lx_get_cutscene(s, e);
+    c->shots[0].cut = LX_CUT_HARD;
+    lx_cutscene_play(s, e);
+    CHECK(lx_cutscene_playing(s, e) && lx_scene_main_camera(s) != game, "while it plays the game is seen through the film's camera");
+    char *mid = lx_scene_serialize(s);
+    CHECK(!strstr(mid, "Cutscene Camera"), "...which is never saved");
+    lx_free(mid);
+    lx_scene_simulate(s, 0.1f);
+    CHECK(lx_cutscene_time(s, e) == 0, "its first picture is its first frame");
+    for (int i = 0; i < 10; i++) lx_scene_simulate(s, 0.1f);
+    CHECK(NEAR(lx_cutscene_time(s, e), 1, 1e-3f) && NEAR(lx_entity_position(s, cube).x, 1, 1e-2f), "time passes and objects move");
+    LxVec3 cam = lx_entity_world_position(s, lx_scene_main_camera(s));
+    CHECK(NEAR(cam.z, -6, 1e-2f), "...and so does the camera");
+    for (int i = 0; i < 70; i++) lx_scene_simulate(s, 0.1f);
+    CHECK(!lx_cutscene_playing(s, e) && lx_scene_main_camera(s) == game, "when it ends the game has its camera back");
+    CHECK(NEAR(lx_entity_position(s, cube).x, 4, 1e-3f), "...with objects left where the film put them");
+    lx_cutscene_play(s, e);
+    lx_scene_simulate(s, 0.1f);
+    lx_cutscene_skip(s, e);
+    CHECK(!lx_cutscene_playing(s, e) && NEAR(lx_entity_position(s, cube).x, 4, 1e-3f), "skipping ends in the same place");
+    lx_cutscene_play(s, e);
+    lx_scene_simulate(s, 0.1f);
+    lx_entity_destroy(s, e);
+    lx_scene_simulate(s, 0.1f);
+    CHECK(lx_scene_main_camera(s) == game && !lx_cutscene_current(s), "deleting a playing cutscene gives the picture back");
+    /* the rig: Create > Cutscene */
+    LxEntity rig = lx_spawn_cutscene(s, "Rig", lx_v3(0, 0, 0)), lens = lx_cutscene_camera(s, rig);
+    CHECK(lx_get_cutscene(s, rig) && lens && lx_scene_main_camera(s) == game, "a rig has a cutscene and a film camera, which leaves the game's alone");
+    lx_cutscene_add_shot(lx_get_cutscene(s, rig), -1, &p);
+    lx_cutscene_play(s, rig);
+    lx_scene_simulate(s, 0.1f);
+    LxVec3 lp = lx_entity_world_position(s, lens);
+    CHECK(lx_scene_main_camera(s) == lens && NEAR(lp.y, 5, 1e-3f), "it films with its own camera");
+    lx_cutscene_stop(s, rig);
+    CHECK(lx_scene_main_camera(s) == game && lx_entity_valid(s, lens) && lx_get_camera(s, lens)->priority == LX_CUTSCENE_CAMERA_REST, "...and rests it afterwards");
+    lx_entity_destroy(s, rig);
+    e = lx_entity_create(s, "Auto");
+    c = lx_add_cutscene(s, e);
+    lx_cutscene_add_shot(c, -1, &p);
+    c->play_on_start = true;
+    lx_scene_simulate(s, 0.1f);
+    CHECK(lx_cutscene_playing(s, e), "Play On Start starts it");
+    lx_scene_stop_simulation(s);
+    CHECK(!lx_cutscene_playing(s, e) && lx_scene_main_camera(s) == game, "stopping play stops it");
+    lx_scene_destroy(s);
+}
+
 #define RUN(fn) do { const char *only_ = getenv("LUXORA_TEST"); if (!only_ || strstr(#fn, only_)) fn(); } while (0)
 int main(void) {
     lx_jobs_init(0);
@@ -4557,6 +4725,7 @@ int main(void) {
     RUN(test_sky);
     RUN(test_terrain);
     RUN(test_forge);
+    RUN(test_cutscene);
     RUN(test_bake_volumes);
     RUN(test_gi_sky_calibration);
     RUN(test_acoustics);

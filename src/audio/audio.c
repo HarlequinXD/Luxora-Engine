@@ -568,6 +568,43 @@ void lx_audio_ambient(int slot, LxSound *snd, float volume) {
     lx_mutex_unlock(AU.lock);
 }
 
+/* ---------------- a cutscene's sounds ---------------- */
+#define FILM_VOICES 16
+static struct { int voice; uint32_t serial; float end; } g_film[FILM_VOICES];
+static int g_film_count;
+
+void lx_audio_film_play(const char *clip, float volume, float offset, float end) {
+    if (!AU.initialised || g_film_count >= FILM_VOICES) return;
+    LxSound *snd = lx_asset_sound(clip);
+    if (!snd || offset * (float)snd->sample_rate >= (float)snd->frame_count) return;
+    lx_mutex_lock(AU.lock);
+    Voice *v = alloc_voice();
+    if (v) {
+        start_voice(v, snd, volume, false, false, LX_BUS_MUSIC);
+        v->entity = 0;
+        v->scene = NULL;
+        v->cursor = (double)(lx_maxf(offset, 0) * (float)snd->sample_rate);
+        g_film[g_film_count].voice = (int)(v - AU.voices);
+        g_film[g_film_count].serial = v->serial;
+        g_film[g_film_count++].end = end;
+    }
+    lx_mutex_unlock(AU.lock);
+}
+void lx_audio_film_update(float time) {
+    if (!AU.initialised || !g_film_count) return;
+    lx_mutex_lock(AU.lock);
+    int keep = 0;
+    for (int i = 0; i < g_film_count; i++) {
+        Voice *v = &AU.voices[g_film[i].voice];
+        if (!v->active || v->serial != g_film[i].serial) continue;
+        if (time >= g_film[i].end) { v->stopping = true; continue; }   /* short fade, no click */
+        g_film[keep++] = g_film[i];
+    }
+    g_film_count = keep;
+    lx_mutex_unlock(AU.lock);
+}
+void lx_audio_film_stop(void) { lx_audio_film_update(1e30f); }
+
 /* ---------------- preview channel ---------------- */
 static int g_preview_voice = -1;
 static uint32_t g_preview_serial;

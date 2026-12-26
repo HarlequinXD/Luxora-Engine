@@ -333,6 +333,7 @@ typedef enum LxComponentBits {
     LX_COMP_BAKE_VOLUME = 1 << 13,
     LX_COMP_TERRAIN = 1 << 14,
     LX_COMP_FORGE = 1 << 15,    /* Lux Forge: a mesh modelled in the scene */
+    LX_COMP_CUTSCENE = 1 << 16, /* a film: camera shots, moving objects, animation, sound and subtitles on a timeline */
 } LxComponentBits;
 
 typedef struct LxCamera {
@@ -810,6 +811,138 @@ LxRigidbody *lx_get_rigidbody(LxScene *s, LxEntity e);
 LxCharacterController *lx_get_character(LxScene *s, LxEntity e);
 struct LxAnimator *lx_get_animator(LxScene *s, LxEntity e);
 void lx_remove_component(LxScene *s, LxEntity e, LxComponentBits comp);
+
+/* ===================================================================
+ *  Cutscenes (src/cutscene) - a film on a timeline, made in the editor's Cutscene workspace.
+ *  Shots play one after the other, each with its own camera; tracks move objects, play animation clips and
+ *  sounds and show subtitles underneath them. Start one with lx_cutscene_play, the State Graph's Play Cutscene
+ *  action, or its Play On Start switch. While it plays the film's camera is the scene's main camera, and the
+ *  game's own comes back when it ends.
+ * =================================================================== */
+typedef enum LxShotMove {
+    LX_SHOT_STILL,              /* the camera stays at A */
+    LX_SHOT_MOVE,               /* from A to B: dolly, crane, slide, pan */
+    LX_SHOT_ORBIT               /* round what it looks at, starting from A */
+} LxShotMove;
+typedef enum LxShotCut {
+    LX_CUT_HARD,                /* straight to the next picture */
+    LX_CUT_BLEND,               /* the camera travels from the shot before (the first shot: from the game's camera) */
+    LX_CUT_FADE                 /* through black */
+} LxShotCut;
+typedef struct LxShotPose {
+    LxVec3 position, euler;     /* world; degrees, clockwise positive. Cameras look along +Z */
+    float lens_mm;              /* focal length on a full-frame film camera: 24 wide, 50 natural, 85 portrait */
+} LxShotPose;
+typedef struct LxShot {
+    char name[LX_NAME_MAX];
+    float length;               /* seconds */
+    LxShotMove move;
+    int ease;                   /* LxEase */
+    LxShotPose a, b;            /* B is used by LX_SHOT_MOVE (its lens by every move: a zoom) */
+    float orbit;                /* LX_SHOT_ORBIT: degrees, clockwise from above */
+    char look_at[LX_NAME_MAX];  /* the object it keeps in frame, "" = none */
+    LxVec3 look_offset;
+    bool follow;                /* the camera travels with that object */
+    LxVec3 follow_from;         /* where the object was when Follow was switched on */
+    float shake;                /* 0..1: handheld */
+    LxShotCut cut;              /* how the film gets into this shot */
+    float cut_time;             /* seconds */
+} LxShot;
+
+typedef enum LxCutTrackKind { LX_TRACK_MOVE, LX_TRACK_ANIMATION, LX_TRACK_SOUND, LX_TRACK_SUBTITLE } LxCutTrackKind;
+typedef struct LxCutKey {       /* LX_TRACK_MOVE: where the object is at a moment (its own Position / Rotation / Scale) */
+    float time;
+    int ease;                   /* LxEase: how it gets here from the key before */
+    LxVec3 position, euler, scale;
+} LxCutKey;
+typedef struct LxCutClip {
+    float start, length;
+    float volume;               /* sounds */
+    float speed;                /* animations */
+    float fade;                 /* animations: seconds blending in */
+    char text[LX_REF_MAX];      /* the animation or sound asset, or the words of a subtitle */
+} LxCutClip;
+typedef struct LxCutTrack {
+    LxCutTrackKind kind;
+    bool muted;
+    char object[LX_NAME_MAX];   /* move and animation tracks */
+    LxCutKey *keys;
+    int key_count, key_cap;
+    LxCutClip *clips;
+    int clip_count, clip_cap;
+    LxEntity bound;             /* runtime: the object, once found */
+    int playing_clip;           /* runtime: index + 1 */
+    char kept_graph[LX_REF_MAX];/* runtime: the character's animator graph, put back after its clip */
+    bool kept_root_motion;
+} LxCutTrack;
+
+typedef struct LxCutscene {
+    LxShot *shots;
+    int shot_count, shot_cap;
+    LxCutTrack *tracks;
+    int track_count, track_cap;
+    /* black bars */
+    float film_aspect;          /* width / height of the picture (2.39 = widescreen cinema); 0 = no bars */
+    float bars_time;            /* seconds the bars take to slide in and out; 0 = always there */
+    bool side_bars;             /* on a screen wider than the film, put bars at the sides (else none) */
+    /* playing it */
+    bool play_on_start;
+    bool skippable;             /* hold Space, Enter, Esc, a gamepad button or a finger to skip */
+    bool lock_player;           /* input actions and axes read as nothing while it plays */
+    bool hide_hud;
+    LxShotCut out;              /* how it gives the picture back: LX_CUT_BLEND travels to the game's camera */
+    float out_time;
+    /* runtime */
+    bool playing, started, fresh;
+    float time, skip_hold;
+    LxEntity camera;            /* the film's camera while playing */
+    int kept_priority;          /* the rig's camera as it was */
+    bool kept_active;
+    LxShotPose game;            /* the game's camera (lens as mm) */
+    bool has_game;
+} LxCutscene;
+
+typedef struct LxCutsceneFrame {   /* the film at one moment */
+    int shot;                   /* -1 = no shots */
+    float shot_time;
+    LxVec3 position;
+    LxQuat rotation;
+    float fov_deg, lens_mm;
+    float black;                /* 0..1: faded to black */
+    float bars;                 /* 0..1: how far in the black bars are */
+    const char *subtitle;       /* "" = none */
+    float subtitle_alpha;
+} LxCutsceneFrame;
+
+LxCutscene *lx_add_cutscene(LxScene *s, LxEntity e);
+LxCutscene *lx_get_cutscene(LxScene *s, LxEntity e);
+#define LX_CUTSCENE_CAMERA_REST (-1000)                  /* a film camera's priority while it isn't filming: below the game's */
+LxEntity lx_spawn_cutscene(LxScene *s, const char *name, LxVec3 pos);   /* a cutscene rig: the object with the film, its camera under it */
+LxEntity lx_cutscene_camera(LxScene *s, LxEntity e);     /* the rig's camera, 0 = none (one is made while it plays) */
+void lx_cutscene_play(LxScene *s, LxEntity e);           /* from the start; another one that is playing stops */
+void lx_cutscene_stop(LxScene *s, LxEntity e);           /* the picture goes back to the game at once */
+void lx_cutscene_skip(LxScene *s, LxEntity e);           /* to the end: everything finishes where it would have */
+bool lx_cutscene_playing(LxScene *s, LxEntity e);
+LxEntity lx_cutscene_current(LxScene *s);                /* the one playing, 0 = none */
+float lx_cutscene_time(LxScene *s, LxEntity e);
+float lx_cutscene_length(const LxCutscene *c);
+float lx_cutscene_shot_start(const LxCutscene *c, int shot);
+int lx_cutscene_shot_at(const LxCutscene *c, float time);
+void lx_cutscene_evaluate(LxScene *s, LxCutscene *c, float time, LxCutsceneFrame *out);
+/* editing */
+int lx_cutscene_add_shot(LxCutscene *c, int at, const LxShotPose *pose);   /* at < 0: the end; returns its index */
+void lx_cutscene_remove_shot(LxCutscene *c, int index);
+void lx_cutscene_move_shot(LxCutscene *c, int from, int to);
+int lx_cutscene_add_track(LxCutscene *c, LxCutTrackKind kind, const char *object);
+void lx_cutscene_remove_track(LxCutscene *c, int index);
+int lx_cutscene_set_key(LxCutTrack *t, const LxCutKey *key);               /* replaces a key at the same moment */
+void lx_cutscene_remove_key(LxCutTrack *t, int index);
+int lx_cutscene_add_clip(LxCutTrack *t, const LxCutClip *clip);            /* kept in time order; returns its index */
+void lx_cutscene_remove_clip(LxCutTrack *t, int index);
+/* the black bars on a screen: the height of the top (= bottom) bar and the width of each side bar, 0..0.5 */
+void lx_cutscene_bars(float screen_aspect, float film_aspect, float amount, bool sides, float *top, float *side);
+float lx_lens_to_fov(float mm);                          /* vertical degrees */
+float lx_fov_to_lens(float fov_deg);
 
 LxEntity lx_spawn_primitive(LxScene *s, LxPrimitive p, const char *name, LxVec3 pos);
 LxEntity lx_scene_main_camera(const LxScene *s);

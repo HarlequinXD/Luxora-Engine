@@ -340,12 +340,42 @@ typedef struct LxEntityData {
     int16_t vol_index;        /* Baked Lighting Volume: its baked probes (vol<i>.lxlv), -1 = not baked */
     LxTerrainComponent *terrain;   /* Terrain component (heap) */
     LxForgeMesh *forge;            /* Forge Mesh component (heap, with its arrays) */
+    LxCutscene *cutscene;          /* Cutscene component (heap, with its arrays) */
     uint8_t generated;        /* made by the engine at run time, never saved or shown in the hierarchy: LX_GEN_* */
 } LxEntityData;
 #define LX_GEN_TERRAIN_CHUNK 1
 #define LX_GEN_GRASS 2
 #define LX_GEN_SCATTER 3
 #define LX_GEN_FORGE_PART 4   /* a Forge Mesh's faces in material slots 1.. */
+#define LX_GEN_CUTSCENE 5     /* a playing cutscene's camera */
+
+/* ---------- cutscenes (src/cutscene/cutscene.c) ---------- */
+struct LxStrBuf;
+void lx_cutscene_update(LxScene *s, float dt, float real_dt);   /* the end of a simulated frame: over scripts and physics */
+void lx_cutscene_scene_stop(LxScene *s);                        /* play mode ends */
+void lx_cutscene_free(LxCutscene *c);
+void lx_cutscene_copy_component(LxEntityData *dst, const LxEntityData *src);
+void lx_cutscene_write(struct LxStrBuf *sb, const LxCutscene *c);
+void lx_cutscene_read(LxCutscene *c, const char *field, const char *value);   /* a "cut.<field> = value" line */
+LxEntity lx_cutscene_track_object(LxScene *s, LxCutTrack *t);
+void lx_cutscene_sounds(const LxCutscene *c, float from, float to, bool join);
+/* audio.c: a film's sounds - heard as they are, wherever the camera is. `end` is in the film's time */
+void lx_audio_film_play(const char *clip_ref, float volume, float offset, float end);
+void lx_audio_film_update(float time);   /* fades out the ones whose clip has ended */
+void lx_audio_film_stop(void);
+/* the editor's preview: poses the scene at a moment of the film, then puts every object back as it was */
+typedef struct LxCutPreview LxCutPreview;
+LxCutPreview *lx_cutscene_preview_begin(LxScene *s, LxCutscene *c, float time);
+void lx_cutscene_preview_end(LxScene *s, LxCutPreview *p);
+/* what a playing cutscene lays over the game's picture (src/gameui); NULL = nothing */
+typedef struct LxFilmOverlay {
+    float film_aspect, bars, black;
+    bool side_bars, hide_hud, lock;
+    char subtitle[LX_REF_MAX];
+    float subtitle_alpha, skip;   /* skip: 0..1 while the skip button is held */
+} LxFilmOverlay;
+void lx_game_ui_film(const LxFilmOverlay *f);
+void lx_input_block_actions(bool on);   /* input.c: actions and axes read as nothing */
 
 /* ---------- Lux Forge (src/forge/forge.c) ---------- */
 struct LxStrBuf;

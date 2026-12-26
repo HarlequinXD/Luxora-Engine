@@ -6,13 +6,13 @@
  * Renderer, Collider, Rigidbody and so on) rather than by an arbitrary type string. */
 #include "fsm_actions.h"
 
-#define FSM_COMPONENTS "Camera|Light|Mesh Renderer|Audio Source|Audio Listener|Behaviour|Collider|Rigidbody|Character Controller|Animator|State Graph|Reflection Probe|Crowd|Bake Volume"
+#define FSM_COMPONENTS "Camera|Light|Mesh Renderer|Audio Source|Audio Listener|Behaviour|Collider|Rigidbody|Character Controller|Animator|State Graph|Reflection Probe|Crowd|Bake Volume|Cutscene"
 
 static LxComponentBits fsm_component_bit(int i) {
     static const LxComponentBits bits[] = {
         LX_COMP_CAMERA, LX_COMP_LIGHT, LX_COMP_MESH, LX_COMP_AUDIO_SOURCE, LX_COMP_AUDIO_LISTENER,
         LX_COMP_BEHAVIOUR, LX_COMP_COLLIDER, LX_COMP_RIGIDBODY, LX_COMP_CHARACTER, LX_COMP_ANIMATOR,
-        LX_COMP_STATE_GRAPH, LX_COMP_REFLECTION_PROBE, LX_COMP_CROWD, LX_COMP_BAKE_VOLUME,
+        LX_COMP_STATE_GRAPH, LX_COMP_REFLECTION_PROBE, LX_COMP_CROWD, LX_COMP_BAKE_VOLUME, LX_COMP_CUTSCENE,
     };
     int n = (int)(sizeof bits / sizeof bits[0]);
     return bits[(i < 0 || i >= n) ? 0 : i];

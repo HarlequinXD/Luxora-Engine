@@ -16,6 +16,7 @@ uint32_t ed_color_for_icon(UiIcon icon) {
     case UI_ICON_SOUND: case UI_ICON_SPEAKER: case UI_ICON_LISTENER: return UI_HEX(0xffa657);
     case UI_ICON_SCRIPT: case UI_ICON_BEHAVIOUR: return UI_HEX(0x7ee787);
     case UI_ICON_CAMERA: return UI_HEX(0x79c0ff);
+    case UI_ICON_FILM: return UI_HEX(0x9db8ff);
     case UI_ICON_LIGHT: case UI_ICON_SUN: case UI_ICON_BULB: case UI_ICON_SPOT: return UI_HEX(0xf2cc60);
     case UI_ICON_CROWD: return UI_HEX(0xff7b72);
     case UI_ICON_PROBE: return UI_HEX(0x8be9fd);
@@ -38,6 +39,7 @@ uint32_t ed_color_for_icon(UiIcon icon) {
 
 UiIcon ed_icon_for_entity(LxScene *s, LxEntity e) {
     uint32_t c = lx_entity_components(s, e);
+    if (c & LX_COMP_CUTSCENE) return UI_ICON_FILM;
     if (c & LX_COMP_CAMERA) return UI_ICON_CAMERA;
     if (c & LX_COMP_LIGHT) {
         LxLight *l = lx_get_light(s, e);
@@ -621,6 +623,7 @@ static void add_component(UiNode *n) {
     case LX_COMP_CROWD: lx_add_crowd(s, e, 500); break;
     case LX_COMP_REFLECTION_PROBE: lx_add_reflection_probe(s, e); break;
     case LX_COMP_BAKE_VOLUME: lx_add_bake_volume(s, e); break;
+    case LX_COMP_CUTSCENE: lx_add_cutscene(s, e); break;
     case LX_COMP_COLLIDER: {
         /* pick the shape that fits the mesh */
         LxMeshRenderer *m = lx_get_mesh(s, e);
@@ -665,7 +668,7 @@ static void add_component_menu(UiNode *b) {
         {LX_COMP_RIGIDBODY, "Rigidbody", UI_ICON_RIGIDBODY}, {LX_COMP_CHARACTER, "Character Controller", UI_ICON_CHARACTER},
         {LX_COMP_ANIMATOR, "Animator", UI_ICON_ANIMATOR}, {LX_COMP_STATE_GRAPH, "State Graph", UI_ICON_GRAPH},
         {LX_COMP_BAKE_VOLUME, "Baked Lighting Volume", UI_ICON_GRID}, {LX_COMP_TERRAIN, "Terrain", UI_ICON_TERRAIN},
-        {LX_COMP_FORGE, "Forge Mesh (Lux Forge)", UI_ICON_CUBE}};
+        {LX_COMP_FORGE, "Forge Mesh (Lux Forge)", UI_ICON_CUBE}, {LX_COMP_CUTSCENE, "Cutscene", UI_ICON_FILM}};
     for (int i = 0; i < (int)(sizeof comps / sizeof comps[0]); i++) {
         UiNode *it = ui_menu_item(ED.ui, p, comps[i].name, NULL, add_component);
         it->icon = comps[i].icon;
@@ -767,6 +770,11 @@ static void build_entity_inspector(UiNode *body) {
     ed_vec3_row(sec, "Rotation", &d->euler.x, 0.5f, transform_changed);
     ed_vec3_row(sec, "Scale", &d->scale.x, 0.02f, transform_changed);
 
+    if (d->comps & LX_COMP_CUTSCENE) {
+        static bool g_open_cutscene = true;
+        sec = comp_section(body, UI_ICON_FILM, "Cutscene", &g_open_cutscene, LX_COMP_CUTSCENE);
+        ed_cutscene_section(sec, e);
+    }
     if (d->comps & LX_COMP_CAMERA) {
         sec = comp_section(body, UI_ICON_CAMERA, "Camera", &g_open_camera, LX_COMP_CAMERA);
         bool_row(sec, "Orthographic", &d->camera.orthographic);
@@ -1306,7 +1314,7 @@ static void build_asset_inspector(UiNode *body) {
                 {LX_COMP_MESH, "Mesh"}, {LX_COMP_LIGHT, "Light"}, {LX_COMP_CAMERA, "Camera"}, {LX_COMP_AUDIO_SOURCE, "Audio"},
                 {LX_COMP_BEHAVIOUR, "Behaviour"}, {LX_COMP_COLLIDER, "Collider"}, {LX_COMP_RIGIDBODY, "Rigidbody"},
                 {LX_COMP_CHARACTER, "Character"}, {LX_COMP_REFLECTION_PROBE, "Probe"}, {LX_COMP_CROWD, "Crowd"}, {LX_COMP_ANIMATOR, "Animator"},
-                {LX_COMP_BAKE_VOLUME, "Volume"}};
+                {LX_COMP_BAKE_VOLUME, "Volume"}, {LX_COMP_CUTSCENE, "Cutscene"}};
             for (size_t k = 0; k < sizeof K / sizeof K[0]; k++)
                 if (c & K[k].bit) {
                     if (comps[0]) lx_strcpy(comps + strlen(comps), sizeof comps - strlen(comps), ", ");
@@ -1435,6 +1443,14 @@ static void inspector_frame(UiNode *body) {
     if (!ED.scene) { if (body->first) ui_clear(ED.ui, body); return; }
     if (g_inspector_gen != ED.scene_gen) { g_inspector_gen = ED.scene_gen; ED.inspector_dirty = true; }
     material_flush();
+    if (ed_cutscene_has_inspector()) {   /* the Cutscene workspace: the shot, key or clip that's picked */
+        if (!ED.inspector_dirty) return;
+        ED.inspector_dirty = false;
+        g_preview_btn = NULL;
+        ui_clear(ED.ui, body);
+        ed_cutscene_inspector(body);
+        return;
+    }
     preview_button_sync();   /* flips back to "Preview" when the sound ends */
     LxEntityData *d = lx_entity_data(ED.scene, ED.selected);
     uint32_t comps = d ? d->comps : 0;

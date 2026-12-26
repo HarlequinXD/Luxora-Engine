@@ -332,6 +332,7 @@ void ed_close_project(void) {
     ed_reset_history();
     if (ED.viewport_rt) { lx_render_target_destroy(ED.viewport_rt); ED.viewport_rt = NULL; }
     ed_thumbs_shutdown();
+    ed_cutscene_shutdown();
     ed_previews_shutdown();   /* the thumbnails were of this project's assets */
     lx_assets_clear();
     lx_gi_reset();
@@ -708,6 +709,7 @@ LxEntity ed_create(const char *what) {
             e = lx_spawn_primitive(s, (LxPrimitive)i, prims[i], lx_v3(at.x, i == 2 ? 0 : (i >= 3 ? 1.0f : 0.5f), at.z));
         }
     if (!e && !strcmp(what, "Terrain")) e = ed_terrain_create();
+    if (!e && !strcmp(what, "Cutscene")) e = ed_cutscene_create();
     for (int k = 0; k < LX_FORGE_SHAPE_COUNT && !e; k++) {   /* "Forge Cube", "Forge Stairs", ... */
         char name[48];
         snprintf(name, sizeof name, k == LX_FORGE_CUBE ? "%s" : "Forge %s", lx_forge_shape_name((LxForgeShape)k));
@@ -816,6 +818,7 @@ void ed_play(void) {
     if (ED.change_pending) ed_commit();
     if (!ed_scripts_refresh(false)) { ui_notify(ED.ui, "Fix the script errors before playing (see the Console)"); return; }
     lx_audio_preview_stop();
+    if (ED.view_tabs && ED.view_tabs->tab_index == 3) ED.view_tabs->tab_index = 0;   /* the film is watched in the game */
     ED.play_snapshot = lx_scene_serialize(ED.scene);
     ED.play = ED_PLAYING;
     lx_fsm_breakpoints_clear();   /* a hit left over from the last run must not pause this one */
@@ -969,6 +972,7 @@ static void create_items(UiNode *p) {
     item(p, "Capsule", NULL, UI_ICON_CAPSULE, m_create);
     ui_menu_separator(ED.ui, p);
     item(p, "Camera", NULL, UI_ICON_CAMERA, m_create);
+    item(p, "Cutscene", NULL, UI_ICON_FILM, m_create);
     item(p, "Directional Light", NULL, UI_ICON_SUN, m_create);
     item(p, "Point Light", NULL, UI_ICON_BULB, m_create);
     item(p, "Spot Light", NULL, UI_ICON_SPOT, m_create);
@@ -996,6 +1000,7 @@ static void window_menu(UiNode *a) {
     it = item(p, "Scene", NULL, UI_ICON_SCENE, m_show_tab); it->user = ED.view_tabs; it->tag = 0;
     it = item(p, "State Graph", NULL, UI_ICON_GRAPH, m_show_tab); it->user = ED.view_tabs; it->tag = 1;
     it = item(p, "Animator", NULL, UI_ICON_ANIMATOR, m_show_tab); it->user = ED.view_tabs; it->tag = 2;
+    it = item(p, "Cutscene", NULL, UI_ICON_FILM, m_show_tab); it->user = ED.view_tabs; it->tag = 3;
     ui_menu_separator(ED.ui, p);
     it = item(p, "Inspector", NULL, UI_ICON_INSPECTOR, m_show_tab); it->user = ED.inspector_tabs; it->tag = 0;
     it = item(p, "Rendering", NULL, UI_ICON_RENDER, m_show_tab); it->user = ED.inspector_tabs; it->tag = 1;
@@ -1180,6 +1185,7 @@ void ed_build_shell(void) {
     ED.viewport = ed_viewport_panel(views);
     ED.graph_panel = ed_graph_panel(views);
     ED.animator_panel = ed_animator_panel(views);
+    ED.cutscene_panel = ed_cutscene_panel(views);
     UiNode *bottom = ui_tabs(ui, center);
     ED.bottom_tabs = bottom;
     ED.content_panel = ed_content_panel(bottom);
@@ -1220,6 +1226,7 @@ void ed_build_shell(void) {
  * ====================================================================== */
 void ed_shortcuts(void) {
     if (ui_wants_keyboard(ED.ui) || ui_has_modal(ED.ui)) return;
+    if (ed_cutscene_keys()) return;
     if (ed_graph_keys() || ed_animator_keys()) {   /* a graph view has focus: only the global Ctrl shortcuts stay */
         if (!lx_key_down(LX_KEY_CTRL)) return;
         if (lx_key_pressed(LX_KEY_S)) { if (lx_key_down(LX_KEY_SHIFT)) ed_save_scene_as_dialog(); else ed_save_scene(); }
@@ -1273,7 +1280,7 @@ void ed_update(float dt) {
     if (!ED.scene) return;
     ed_shortcuts();
     /* edit gestures end when the mouse is released and no field is being typed in */
-    if (ED.change_pending && !lx_mouse_down(LX_MOUSE_LEFT) && !ui_wants_keyboard(ED.ui)) ed_commit();
+    if (ED.change_pending && !lx_mouse_down(LX_MOUSE_LEFT) && !ui_wants_keyboard(ED.ui) && !ed_cutscene_flying()) ed_commit();
     /* Play with Android as the target: the game behaves as on a phone (touch controls, the mouse is a finger) */
     lx_input_set_platform_preview(ED.play != ED_EDIT && ED.project.build.target == LX_PLATFORM_ANDROID ? (int)LX_PLATFORM_ANDROID : -1);
     if (ED.viewport) /* the game's HUD is laid out over the viewport */

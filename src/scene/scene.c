@@ -101,6 +101,8 @@ void lx_scene_destroy(LxScene *s) {
         d->terrain = NULL;
         lx_forge_component_free(d->forge);
         d->forge = NULL;
+        lx_cutscene_free(d->cutscene);
+        d->cutscene = NULL;
     }
     lx_terrain_scene_destroyed(s);
     for (int i = 1; i < s->count; i++)
@@ -177,7 +179,9 @@ void lx_entity_destroy(LxScene *s, LxEntity e) {
     LxEntityData *d = lx_entity_data(s, e);
     if (!d) return;
     if (lx_gameplay_defer_destroy(s, e)) return;   /* during a frame: removed when it ends */
+    if (d->comps & LX_COMP_CUTSCENE) lx_cutscene_stop(s, e);
     lx_gameplay_entity_destroyed(s, e);
+    d = lx_entity_data(s, e);
     while (d->first_child) lx_entity_destroy(s, d->first_child);
     d = lx_entity_data(s, e);
     if (d->binst.desc && d->binst.desc->on_destroy && d->binst.started) {
@@ -193,6 +197,8 @@ void lx_entity_destroy(LxScene *s, LxEntity e) {
     d->terrain = NULL;
     lx_forge_component_free(d->forge);
     d->forge = NULL;
+    lx_cutscene_free(d->cutscene);
+    d->cutscene = NULL;
     if (d->audio_voice >= 0) lx_audio_stop(s, e);
     if (d->crowd_sim) { lx_crowd_destroy(d->crowd_sim); d->crowd_sim = NULL; }   /* the slot is freed, not cleared: scene_destroy would free it again */
     if ((d->comps & LX_COMP_MESH) && d->mesh.static_geometry) s->static_version++;
@@ -231,6 +237,7 @@ static void copy_components(LxEntityData *dst, const LxEntityData *src) {
         if (!dst->terrain) dst->terrain = lx_alloc(sizeof *dst->terrain);
         *dst->terrain = *src->terrain;
     }
+    lx_cutscene_copy_component(dst, src);
     lx_forge_copy_component(dst, src);   /* and a Forge Mesh, with its own copy of the points and faces */
     memcpy(dst->tag, src->tag, sizeof dst->tag);
     memcpy(dst->prefab, src->prefab, sizeof dst->prefab);
@@ -687,6 +694,12 @@ void lx_remove_component(LxScene *s, LxEntity e, LxComponentBits c) {
     if ((c & LX_COMP_AUDIO_SOURCE) && d->audio_voice >= 0) lx_audio_stop(s, e);
     if ((c & LX_COMP_CROWD) && d->crowd_sim) { lx_crowd_destroy(d->crowd_sim); d->crowd_sim = NULL; }
     if (c & LX_COMP_BEHAVIOUR) { lx_free(d->binst.state); memset(&d->binst, 0, sizeof d->binst); }
+    if ((c & LX_COMP_CUTSCENE) && d->cutscene) {
+        lx_cutscene_stop(s, e);
+        d = lx_entity_data(s, e);
+        lx_cutscene_free(d->cutscene);
+        d->cutscene = NULL;
+    }
     d->comps &= ~(uint32_t)c;
     if (c & (LX_COMP_ANIMATOR | LX_COMP_MESH)) lx_anim_free_entity(d);
     if (c & LX_COMP_STATE_GRAPH) lx_fsm_entity_free(d);
