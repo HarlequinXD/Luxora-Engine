@@ -42,7 +42,7 @@ static struct {
 } F = {.axis = -1, .hover_axis = -1};
 
 /* what the last tool did, so its setting can still be changed: run again from the mesh as it was */
-enum { LAST_NONE, LAST_EXTRUDE_FACES, LAST_EXTRUDE_EDGES, LAST_BEVEL, LAST_SUBDIVIDE_EDGES, LAST_WELD, LAST_LOOP };
+enum { LAST_NONE, LAST_EXTRUDE_FACES, LAST_EXTRUDE_EDGES, LAST_SUBDIVIDE_EDGES, LAST_WELD, LAST_LOOP };
 static struct {
     int op;
     LxEntity e;
@@ -85,7 +85,7 @@ static int selection_count(void) { return g_mode == FM_VERTEX ? F.pts.n : g_mode
 
 static void forget_last(void) {
     L.op = LAST_NONE;
-    lx_free(L.before.points); lx_free(L.before.corners); lx_free(L.before.faces);
+    lx_forge_free_data(&L.before);
     memset(&L.before, 0, sizeof L.before);
 }
 
@@ -205,6 +205,19 @@ static void refresh_world(const LxForgeMesh *m) {
         ctr = lx_scale3(ctr, 1.0f / (float)lx_maxi(n, 1));
         g_front[f] = lx_dot3(nn, lx_sub3(eye, ctr)) > 0;
     }
+}
+
+/* the mesh with its bevels cut in, as it's drawn: its faces 0 .. face_count - 1 are the sharp mesh's own. While it's
+ * the one being looked at, g_wp and g_front are its points and faces. */
+static LxForgeMesh g_cut;
+static LxVec3 *g_other_wp;
+static int g_other_wp_cap, g_other_front_cap;
+static bool *g_other_front;
+static void swap_view(void) {
+    LxVec3 *w = g_wp; g_wp = g_other_wp; g_other_wp = w;
+    bool *f = g_front; g_front = g_other_front; g_other_front = f;
+    int n = g_wp_cap; g_wp_cap = g_other_wp_cap; g_other_wp_cap = n;
+    n = g_front_cap; g_front_cap = g_other_front_cap; g_other_front_cap = n;
 }
 
 static bool ray_tri(LxRay r, LxVec3 a, LxVec3 b, LxVec3 c, float *t) {
@@ -552,6 +565,22 @@ void ed_forge_draw(UiCtx *ui) {
     const UiTheme *t = ui_theme(ui);
     float k = ui_scale(ui);
     uint32_t pick_col = t->accent, hover_col = UI_HEX(0xffe066), wire = UI_RGBA(235, 240, 250, 120);
+    /* faces and wire as they look with their bevels; the sharp edges still there underneath as thin lines, to pick */
+    LxForgeMesh *sharp = m;
+    if (sharp->bevel_count) {
+        uint32_t ghost = ui_alpha(pick_col, 0.55f);
+        for (int f = 0; f < sharp->face_count; f++) {
+            int n = g_front[f] ? sharp->faces[f].count : 0;
+            for (int i = 0; i < n; i++) {
+                LxForgeEdge e = {FC(sharp, f)[i], FC(sharp, f)[(i + 1) % n]};
+                if (lx_forge_get_bevel(sharp, e) > 0) line3(ui, g_wp[e.a], g_wp[e.b], 1.0f * k, ghost);
+            }
+        }
+        lx_forge_bevelled(sharp, &g_cut);
+        swap_view();
+        refresh_world(&g_cut);
+        m = &g_cut;
+    }
     /* the faces picked and under the mouse */
     if (g_mode == FM_FACE) {
         for (int i = 0; i < F.faces.n; i++) if (F.faces.v[i] < m->face_count) fill_face(ui, m, F.faces.v[i], ui_alpha(pick_col, 0.38f));
@@ -562,7 +591,9 @@ void ed_forge_draw(UiCtx *ui) {
     if (g_mode == FM_FACE) {
         for (int i = 0; i < F.faces.n; i++) if (F.faces.v[i] < m->face_count) outline_face(ui, m, F.faces.v[i], 2.2f * k, pick_col);
         if (F.hover_kind == FM_FACE && F.hover < m->face_count) outline_face(ui, m, F.hover, 1.8f * k, hover_col);
-    } else if (g_mode == FM_EDGE) {
+    }
+    if (m != sharp) { swap_view(); m = sharp; }
+    if (g_mode == FM_EDGE) {
         for (int i = 0; i < F.edges.n; i++) line3(ui, g_wp[F.edges.v[i].a], g_wp[F.edges.v[i].b], 3.2f * k, pick_col);
         if (F.hover_kind == FM_EDGE) line3(ui, g_wp[F.hover_edge.a], g_wp[F.hover_edge.b], 3.0f * k, hover_col);
     } else if (g_mode == FM_VERTEX) {
@@ -623,7 +654,7 @@ enum { G_EXTRUDE, G_BEVEL, G_SUBDIVIDE, G_DELETE, G_DETACH, G_MERGE, G_TRIANGULA
 #define FM_ANY_PART FM_COUNT   /* a tool for Vertex, Edge and Face mode alike */
 static const struct { const char *name; int mode, glyph; const char *help; } k_tools[T_COUNT] = {
     {"Extrude", FM_FACE, G_EXTRUDE, "Pulls the picked faces out, with new sides joining them on. Tip: hold Shift while dragging the arrows to extrude and move in one go."},
-    {"Bevel", FM_FACE, G_BEVEL, "Cuts a slanted face along every edge of the picked faces, softening the corners."},
+    {"Bevel", FM_FACE, G_BEVEL, "Softens every edge round the picked faces with a slanted face. The edges stay underneath, so its width can be changed or taken off later."},
     {"Subdivide", FM_FACE, G_SUBDIVIDE, "Splits each picked face into four-sided pieces, one per corner."},
     {"Delete", FM_FACE, G_DELETE, "Removes the picked faces, leaving a hole (Del does this too)."},
     {"Detach", FM_FACE, G_DETACH, "Moves the picked faces out into a new Forge Mesh of their own."},
@@ -631,7 +662,7 @@ static const struct { const char *name; int mode, glyph; const char *help; } k_t
     {"Triangulate", FM_FACE, G_TRIANGULATE, "Splits the picked faces into triangles."},
     {"Flip", FM_FACE, G_FLIP, "Turns the picked faces round, so they face the other way."},
     {"Extrude", FM_EDGE, G_EXTRUDE, "Pulls open edges (with a face on one side only) out into new faces. Hold Shift while dragging the arrows to do it by hand."},
-    {"Bevel", FM_EDGE, G_BEVEL, "Cuts a slanted face along each picked edge."},
+    {"Bevel", FM_EDGE, G_BEVEL, "Softens each picked edge with a slanted face, joined up with any bevels beside it. The edge stays underneath, so its width can be changed or taken off later."},
     {"Edge Loop", FM_EDGE, G_LOOP, "Cuts a new loop of edges right round the mesh, across the picked edge."},
     {"Subdivide", FM_EDGE, G_SUBDIVIDE, "Adds points along the picked edges."},
     {"Connect", FM_EDGE, G_CONNECT, "Splits faces with a new edge through the middles of the picked edges."},
@@ -702,7 +733,6 @@ static int run_adjustable(LxForgeMesh *m) {
         lx_free(made);
         return n;
     }
-    case LAST_BEVEL: return lx_forge_bevel_edges(m, L.edges.v, L.edges.n, g_bevel);
     case LAST_SUBDIVIDE_EDGES: return lx_forge_subdivide_edges(m, L.edges.v, L.edges.n, g_cuts);
     case LAST_WELD: return lx_forge_weld_points(m, L.pts.v, L.pts.n, g_weld);
     case LAST_LOOP: return L.edges.n ? lx_forge_insert_edge_loop(m, L.edges.v[0], g_loop_at) : 0;
@@ -717,7 +747,7 @@ static void adjust_changed(UiNode *n) {
     lx_forge_copy(m, &L.before);
     if (L.op != LAST_EXTRUDE_EDGES) { il_copy(&F.faces, &L.faces); il_copy(&F.pts, &L.pts); el_copy(&F.edges, &L.edges); }
     run_adjustable(m);
-    if (L.op == LAST_WELD || L.op == LAST_BEVEL) clear_selection();   /* points were renumbered */
+    if (L.op == LAST_WELD) clear_selection();   /* points were renumbered */
     if (L.op == LAST_LOOP) F.edges.n = 0;
     m->modelled = true;
     lx_forge_changed(ED.scene, ED.selected);
@@ -746,11 +776,9 @@ static void run_tool(Tool t) {
     case T_BEVEL_FACES: {   /* every edge round the picked faces */
         EdgeList el = {0};
         bevel_face_edges(m, &el);
-        remember(LAST_BEVEL, m);
-        el_copy(&L.edges, &el);
+        done = lx_forge_set_bevel(m, el.v, el.n, g_bevel);
         lx_free(el.v);
-        done = run_adjustable(m);
-        clear_selection();
+        if (!done) msg = "Nothing to bevel: an edge needs a face on both sides";
         break;
     }
     case T_SUBDIVIDE_FACES: done = lx_forge_subdivide_faces(m, F.faces.v, F.faces.n); clear_selection(); break;
@@ -783,7 +811,10 @@ static void run_tool(Tool t) {
         break;
     }
     case T_EXTRUDE_EDGES: remember(LAST_EXTRUDE_EDGES, m); done = run_adjustable(m); break;
-    case T_BEVEL_EDGES: remember(LAST_BEVEL, m); done = run_adjustable(m); clear_selection(); break;
+    case T_BEVEL_EDGES:
+        done = lx_forge_set_bevel(m, F.edges.v, F.edges.n, g_bevel);
+        if (!done) msg = "Nothing to bevel: an edge needs a face on both sides";
+        break;
     case T_LOOP:
         remember(LAST_LOOP, m);
         done = run_adjustable(m);
@@ -839,7 +870,7 @@ static void run_tool(Tool t) {
     default: break;
     }
     if (L.op != LAST_NONE && !done) forget_last();
-    if (t != T_EXTRUDE_FACES && t != T_EXTRUDE_EDGES && t != T_BEVEL_FACES && t != T_BEVEL_EDGES && t != T_LOOP &&
+    if (t != T_EXTRUDE_FACES && t != T_EXTRUDE_EDGES && t != T_LOOP &&
         t != T_SUBDIVIDE_EDGES && t != T_WELD) forget_last();
     if (msg) ui_notify(ED.ui, "%s", msg);
     if (done) mesh_changed(true);
@@ -1276,10 +1307,89 @@ static void uv_card(UiNode *sec, LxForgeMesh *m) {
     small_hint(c, "Faces in the same smoothing group (not 0) look rounded where they meet; 0 keeps edges sharp.");
 }
 
+/* ---- bevels: still there to change, whenever they were made ---- */
+static float g_bevel_edit;
+/* the bevelled edges among what's picked (in Object mode, all of them) */
+static void picked_bevels(const LxForgeMesh *m, EdgeList *out) {
+    out->n = 0;
+    EdgeList el = {0};
+    if (g_mode == FM_FACE) bevel_face_edges(m, &el);
+    else if (g_mode == FM_EDGE) el_copy(&el, &F.edges);
+    else
+        for (int i = 0; i < m->bevel_count; i++) {
+            LxForgeEdge e = {m->bevels[i].a, m->bevels[i].b};
+            if (g_mode == FM_OBJECT || (il_has(&F.pts, e.a) && il_has(&F.pts, e.b))) LX_VEC_PUSH(el.v, el.n, el.cap, e);
+        }
+    for (int i = 0; i < el.n; i++)
+        if (lx_forge_get_bevel(m, el.v[i]) > 0) LX_VEC_PUSH(out->v, out->n, out->cap, el.v[i]);
+    lx_free(el.v);
+}
+static void bevel_edited(UiNode *n) {
+    LX_UNUSED(n);
+    LxForgeMesh *m = mesh();
+    if (!m) return;
+    EdgeList el = {0};
+    picked_bevels(m, &el);
+    g_bevel_edit = lx_maxf(g_bevel_edit, 0.001f);
+    if (lx_forge_set_bevel(m, el.v, el.n, g_bevel_edit)) {
+        g_bevel = g_bevel_edit;   /* and the next one starts from it */
+        lx_forge_changed(ED.scene, ED.selected);
+        ed_mark_changed();
+    }
+    lx_free(el.v);
+}
+static void bevel_remove(UiNode *n) {
+    LX_UNUSED(n);
+    LxForgeMesh *m = mesh();
+    if (!m) return;
+    EdgeList el = {0};
+    picked_bevels(m, &el);
+    forget_last();
+    if (lx_forge_set_bevel(m, el.v, el.n, 0)) mesh_changed(true);
+    lx_free(el.v);
+}
+static void bevel_apply(UiNode *n) {
+    LX_UNUSED(n);
+    LxForgeMesh *m = mesh();
+    if (!m || !m->bevel_count) return;
+    lx_forge_apply_bevels(m);
+    clear_selection();   /* points were renumbered */
+    forget_last();
+    mesh_changed(true);
+}
+static void bevel_card(UiNode *sec, const LxForgeMesh *m) {
+    EdgeList el = {0};
+    picked_bevels(m, &el);
+    int n = el.n;
+    g_bevel_edit = n ? lx_forge_get_bevel(m, el.v[0]) : g_bevel;
+    lx_free(el.v);
+    const char *why = !m->bevel_count ? "Nothing is bevelled yet: use Bevel in Edge or Face mode" : !n ? "None of what's picked is bevelled" : NULL;
+    char title[64];
+    if (g_mode == FM_OBJECT || !m->bevel_count) snprintf(title, sizeof title, "Bevels  ·  %d", m->bevel_count);
+    else snprintf(title, sizeof title, "Bevels  ·  %d of %d picked", n, m->bevel_count);
+    UiNode *c = card(sec, title);
+    UiNode *w = num_row(c, g_mode == FM_OBJECT ? "Width of all (m)" : "Width (m)", &g_bevel_edit, 0.01f, 0.001f, 100, bevel_edited);
+    w->disabled = why != NULL;
+    if (why) lx_strcpy(w->tooltip, sizeof w->tooltip, why);
+    UiNode *row = ui_box(ED.ui, c, UI_ROW);
+    row->gap = 6;
+    UiNode *b = ui_button(ED.ui, row, g_mode == FM_OBJECT ? "Remove All" : "Remove", bevel_remove);
+    b->grow = 1;
+    b->h = 26;
+    b->disabled = why != NULL;
+    lx_strcpy(b->tooltip, sizeof b->tooltip, why ? why : "Takes the bevel off, leaving the sharp edge as it was");
+    b = ui_button(ED.ui, row, "Apply All", bevel_apply);
+    b->grow = 1;
+    b->h = 26;
+    b->disabled = !m->bevel_count;
+    lx_strcpy(b->tooltip, sizeof b->tooltip, !m->bevel_count ? why : "Turns every bevel into faces you can pick and model. Their width can't be changed after that.");
+    small_hint(c, "Bevels stay editable, and join up where they meet. One that's too wide for its face stops where there's no more room.");
+}
+
 /* ---- the last tool, still adjustable ---- */
 static void last_card(UiNode *sec) {
     if (L.op == LAST_NONE || L.e != ED.selected) return;
-    static const char *titles[] = {"", "Extrude Faces", "Extrude Edges", "Bevel", "Subdivide Edges", "Weld", "Edge Loop"};
+    static const char *titles[] = {"", "Extrude Faces", "Extrude Edges", "Subdivide Edges", "Weld", "Edge Loop"};
     char title[64];
     snprintf(title, sizeof title, "%s  ·  adjust", titles[L.op]);
     UiNode *c = card(sec, title);
@@ -1289,7 +1399,6 @@ static void last_card(UiNode *sec) {
         { UiNode *cb = ui_checkbox(ED.ui, c, "Each face on its own", &g_each_alone); cb->on_change = adjust_changed; }
         break;
     case LAST_EXTRUDE_EDGES: num_row(c, "Distance (m)", &g_extrude, 0.05f, -1000, 1000, adjust_changed); break;
-    case LAST_BEVEL: num_row(c, "Amount (m)", &g_bevel, 0.01f, 0.001f, 100, adjust_changed); break;
     case LAST_SUBDIVIDE_EDGES: int_row(c, "Points added", &g_cuts, 1, 64, adjust_changed); break;
     case LAST_WELD: num_row(c, "Weld within (m)", &g_weld, 0.001f, 0.0001f, 100, adjust_changed); break;
     case LAST_LOOP: { UiNode *s = ed_prop_row(c, "Along the edge"); UiNode *sl = ui_slider(ED.ui, s, &g_loop_at, 0.02f, 0.98f); sl->grow = 1; sl->h = 22; sl->on_change = adjust_changed; break; }
@@ -1324,8 +1433,13 @@ void ed_forge_section(UiNode *sec, LxEntity e) {
         lx_strcpy(b->tooltip, sizeof b->tooltip, tips[k]);
     }
     /* what's there and what's picked */
+    LxForgeMesh cut;
+    memset(&cut, 0, sizeof cut);
+    lx_forge_bevelled(m, &cut);
+    int triangles = lx_forge_triangle_count(&cut);
+    lx_forge_free_data(&cut);
     UiNode *info = ui_label(ui, sec, "");
-    if (g_mode == FM_OBJECT) ui_set_text(info, "%d faces  ·  %d points  ·  %d triangles", m->face_count, m->point_count, lx_forge_triangle_count(m));
+    if (g_mode == FM_OBJECT) ui_set_text(info, "%d faces  ·  %d points  ·  %d triangles", m->face_count, m->point_count, triangles);
     else ui_set_text(info, "%d %s picked  ·  %d faces, %d points in all", selection_count(),
                      g_mode == FM_VERTEX ? (F.pts.n == 1 ? "point" : "points") : g_mode == FM_EDGE ? (F.edges.n == 1 ? "edge" : "edges") : (F.faces.n == 1 ? "face" : "faces"),
                      m->face_count, m->point_count);
@@ -1356,6 +1470,7 @@ void ed_forge_section(UiNode *sec, LxEntity e) {
         UiNode *c = card(sec, "Tool Settings");
         num_row(c, "Weld within (m)", &g_weld, 0.001f, 0.0001f, 100, NULL);
     }
+    bevel_card(sec, m);
     uv_card(sec, m);
     if (g_mode == FM_OBJECT) shape_card(sec, m);
     materials_card(sec, m);
@@ -1494,4 +1609,36 @@ void ed_forge_test_pick_edge_along(LxVec3 dir) {
 void ed_forge_test_adjust(float distance) {
     g_extrude = distance;
     adjust_changed(NULL);
+}
+int ed_forge_test_bevel(int what, float width) {   /* 0: change the width, 1: Remove, 2: Apply All; returns how many there are after */
+    LxForgeMesh *m = mesh();
+    if (!m) return -1;
+    g_bevel_edit = width;
+    if (what == 0) { bevel_edited(NULL); ed_commit(); }
+    else if (what == 1) bevel_remove(NULL);
+    else bevel_apply(NULL);
+    return m->bevel_count;
+}
+/* screenshots: a cube with its top bevelled (1), then two upright edges as well (2), then every edge (3) */
+void ed_forge_demo(int stage) {   /* 0: a plain one */
+    LxEntity e = lx_spawn_forge(ED.scene, LX_FORGE_CUBE, "Forge Cube", lx_v3(0, 0, 0));
+    lx_entity_set_scale(ED.scene, e, lx_v3(2, 2, 2));
+    ed_select(e);
+    F.e = e;
+    ed_forge_set_mode(stage <= 1 ? FM_FACE : FM_EDGE);
+    if (!stage) { ed_focus_selected(); return; }
+    LxForgeMesh *m = mesh();
+    int up = 0;
+    for (int f = 0; f < m->face_count; f++) if (lx_forge_face_normal(m, f).y > 0.9f) il_push(&F.faces, f);
+    EdgeList el = {0};
+    bevel_face_edges(m, &el);
+    lx_forge_set_bevel(m, el.v, el.n, 0.12f);
+    if (stage > 1) il_clear(&F.faces);
+    LxForgeEdge all[12];
+    int n = lx_forge_edges(m, all, 12);
+    for (int i = 0; i < n && stage > 1; i++)
+        if (stage == 3 || (fabsf(m->points[all[i].a].y - m->points[all[i].b].y) > 0.5f && up++ < 3)) { lx_forge_set_bevel(m, &all[i], 1, 0.12f); el_push(&F.edges, all[i]); }
+    lx_free(el.v);
+    mesh_changed(true);
+    ed_focus_selected();
 }

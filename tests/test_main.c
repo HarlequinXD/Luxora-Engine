@@ -1,6 +1,7 @@
 /* Luxora headless test suite: runs without a GPU or window. */
 #include <stdlib.h>
 #include "lx_internal.h"
+#include "forge/forge_internal.h"
 #include "png_fixtures.h"
 #include "png_fixtures2.h"
 
@@ -1818,7 +1819,8 @@ static LxForgeMesh *forge_new_cube(LxForgeMesh *m) {
     lx_forge_make_shape(m, &d);
     return m;
 }
-static void forge_free(LxForgeMesh *m) { lx_free(m->points); lx_free(m->corners); lx_free(m->faces); memset(m, 0, sizeof *m); }
+static int bevel_rnd(uint32_t *seed, int n) { *seed = *seed * 1664525u + 1013904223u; return (int)((*seed >> 8) % (uint32_t)n); }
+static void forge_free(LxForgeMesh *m) { lx_free(m->points); lx_free(m->corners); lx_free(m->faces); lx_free(m->bevels); memset(m, 0, sizeof *m); }
 static int forge_top_points(const LxForgeMesh *m, float y, int *out) {
     int n = 0;
     for (int i = 0; i < m->point_count; i++) if (NEAR(m->points[i].y, y, 1e-4f)) out[n++] = i;
@@ -1931,6 +1933,112 @@ static void test_forge(void) {
     CHECK(bev == 4 && lx_forge_is_closed(&m), "bevel all four top edges: still watertight (%d bevelled, %d faces)", bev, m.face_count);
     CHECK(forge_volume(&m) < 1 && forge_volume(&m) > 0.95f, "less of it, but most (%g)", forge_volume(&m));
     forge_free(&m);
+
+    /* every edge round a face: the same all the way round, with nothing twisted at the corners */
+    forge_new_cube(&m);
+    top = forge_face_with(&m, lx_v3(0, 1, 0));
+    for (int i = 0; i < 4; i++) { ring4[i].a = m.corners[m.faces[top].first + i]; ring4[i].b = m.corners[m.faces[top].first + (i + 1) % 4]; }
+    CHECK(lx_forge_set_bevel(&m, ring4, 4, 0.2f) == 4 && m.face_count == 6 && m.point_count == 8, "a bevel leaves the sharp cube underneath as it was");
+    memset(&g, 0, sizeof g);
+    CHECK(lx_forge_bevelled(&m, &g) == 4 && g.face_count == 10 && g.point_count == 12 && lx_forge_is_closed(&g), "bevelled face: a face along each edge, no more (%d faces, %d points)", g.face_count, g.point_count);
+    int at_top = 0, at_side = 0;
+    LxAabb box = lx_forge_bounds(&m);
+    for (int i = 0; i < g.point_count; i++) {
+        LxVec3 p = g.points[i];
+        float in_x = lx_minf(p.x - box.min.x, box.max.x - p.x), in_z = lx_minf(p.z - box.min.z, box.max.z - p.z), down = box.max.y - p.y;
+        at_top += NEAR(down, 0, 1e-5f) && NEAR(in_x, 0.2f, 1e-5f) && NEAR(in_z, 0.2f, 1e-5f);
+        at_side += NEAR(down, 0.2f, 1e-5f) && NEAR(in_x, 0, 1e-5f) && NEAR(in_z, 0, 1e-5f);
+    }
+    CHECK(at_top == 4 && at_side == 4, "and even on every side (%d, %d)", at_top, at_side);
+    /* then the upright edges, one at a time: the corners become three-sided, as if all done together */
+    ne = lx_forge_edges(&m, all, 64);
+    for (int i = 0; i < ne; i++)
+        if (fabsf(m.points[all[i].a].y - m.points[all[i].b].y) > 0.5f) CHECK(lx_forge_set_bevel(&m, &all[i], 1, 0.2f) == 1, "then an upright edge");
+    CHECK(lx_forge_bevelled(&m, &g) == 8 && g.face_count == 6 + 8 + 4 && lx_forge_is_closed(&g), "eight bevels and four corners (%d faces)", g.face_count);
+    LxForgeMesh once;
+    memset(&once, 0, sizeof once);
+    forge_new_cube(&once);
+    for (int i = ne - 1; i >= 0; i--)   /* the same ones, the other way round */
+        if (lx_forge_get_bevel(&m, all[i]) > 0) lx_forge_bevel_put(&once, all[i].b, all[i].a, 0.2f);
+    LxForgeMesh g2;
+    memset(&g2, 0, sizeof g2);
+    lx_forge_bevelled(&once, &g2);
+    bool alike = g2.point_count == g.point_count && g2.face_count == g.face_count;
+    for (int i = 0; i < g.point_count && alike; i++) alike = lx_len3(lx_sub3(g.points[i], g2.points[i])) < 1e-6f;
+    CHECK(alike, "the order they were bevelled in makes no difference");
+    forge_free(&once);
+    forge_free(&g2);
+    /* far too wide: as wide as fits; taken off: the cube again */
+    lx_forge_set_bevel(&m, all, ne, 50);
+    lx_forge_bevelled(&m, &g);
+    CHECK(lx_forge_is_closed(&g) && forge_volume(&g) > 0.1f && g.face_count == 26, "too wide a bevel stops where it meets the next (volume %g)", forge_volume(&g));
+    LxStrBuf saved;
+    memset(&saved, 0, sizeof saved);
+    lx_forge_write(&saved, &m);
+    CHECK(strstr(saved.data, "forge.bevel = ") != NULL, "bevels are saved");
+    lx_free(saved.data);
+    CHECK(lx_forge_set_bevel(&m, all, ne, 0) == ne && lx_forge_bevelled(&m, &g) == 0 && g.face_count == 6 && NEAR(forge_volume(&g), 1, 1e-5f), "taking them off gives the sharp cube back");
+    /* other tools carry bevels along */
+    lx_forge_set_bevel(&m, ring4, 4, 0.1f);
+    top = forge_face_with(&m, lx_v3(0, 1, 0));
+    lx_forge_extrude_faces(&m, &top, 1, 1, false);
+    float y0 = 1e9f;
+    for (int i = 0; i < m.bevel_count; i++) y0 = lx_minf(y0, lx_minf(m.points[m.bevels[i].a].y, m.points[m.bevels[i].b].y));
+    CHECK(m.bevel_count == 4 && NEAR(y0, box.max.y + 1, 1e-4f), "an extruded face takes its bevels with it (%d at %g)", m.bevel_count, y0);
+    lx_forge_subdivide_edges(&m, m.bevels ? &(LxForgeEdge){m.bevels[0].a, m.bevels[0].b} : ring4, 1, 1);
+    CHECK(m.bevel_count == 5 && lx_forge_bevelled(&m, &g) == 5 && lx_forge_is_closed(&g), "a bevelled edge cut in two: both halves bevelled (%d)", m.bevel_count);
+    CHECK(lx_forge_apply_bevels(&m) == 5 && !m.bevel_count && lx_forge_is_closed(&m) && m.face_count == g.face_count, "applied: faces like any other");
+    forge_free(&m);
+    forge_free(&g);
+
+    /* anything goes: random bevels, widths and tools on every shape stay watertight and right side out */
+    {
+        uint32_t seed = 12345;
+        #define RND(n) bevel_rnd(&seed, n)
+        int runs = getenv("LUXORA_BEVEL_RUNS") ? atoi(getenv("LUXORA_BEVEL_RUNS")) : 1500, open = 0, inside_out = 0, grew = 0, wild = 0, total = 0;
+        for (int run = 0; run < runs; run++) {
+            LxForgeShapeDesc d;
+            lx_forge_shape_defaults(&d, (LxForgeShape)(run % 3 ? RND(LX_FORGE_SHAPE_COUNT) : LX_FORGE_CUBE));
+            memset(&m, 0, sizeof m);
+            memset(&g, 0, sizeof g);
+            lx_forge_make_shape(&m, &d);
+            for (int step = 0; step < 6; step++) {
+                int en = lx_forge_edges(&m, NULL, 0);
+                LxForgeEdge *es = lx_alloc(sizeof(LxForgeEdge) * (size_t)en);
+                lx_forge_edges(&m, es, en);
+                int f = RND(m.face_count);
+                switch (RND(8)) {
+                case 0: lx_forge_extrude_faces(&m, &f, 1, 0.05f + 0.1f * (float)RND(8), false); break;
+                case 1: lx_forge_insert_edge_loop(&m, es[RND(en)], 0.1f * (float)(1 + RND(9))); break;
+                case 2: lx_forge_subdivide_edges(&m, &es[RND(en)], 1, 1 + RND(2)); break;
+                case 3: if (m.faces[f].count == 4) lx_forge_subdivide_faces(&m, &f, 1); break;
+                default: {
+                    int from = RND(en), many = RND(4) ? 1 + RND(3) : en;
+                    lx_forge_set_bevel(&m, es + from, lx_mini(many, en - from), 0.02f * (float)(1 + RND(run % 5 ? 10 : 200)));
+                }
+                }
+                lx_free(es);
+                bool was = lx_forge_is_closed(&m);
+                float v0 = forge_volume(&m);
+                int cut = lx_forge_bevelled(&m, &g);
+                if (!was || !cut) continue;
+                total++;
+                open += !lx_forge_is_closed(&g);
+                LxAabb a = lx_forge_bounds(&m), b = lx_forge_bounds(&g);
+                grew += b.min.x < a.min.x - 1e-3f || b.min.y < a.min.y - 1e-3f || b.min.z < a.min.z - 1e-3f || b.max.x > a.max.x + 1e-3f || b.max.y > a.max.y + 1e-3f || b.max.z > a.max.z + 1e-3f;
+                for (int i = 0; i < g.point_count; i++) wild += !(fabsf(g.points[i].x) + fabsf(g.points[i].y) + fabsf(g.points[i].z) < 1e4f);
+                bool out = v0 <= 0 || forge_volume(&g) > 0;
+                for (int k = 0; k < m.face_count; k++)
+                    out &= lx_dot3(lx_forge_poly_normal(&m, FC(&m, k), m.faces[k].count), lx_forge_poly_normal(&g, FC(&g, k), g.faces[k].count)) > -1e-7f;
+                inside_out += !out;
+            }
+            forge_free(&m);
+            forge_free(&g);
+        }
+        #undef RND
+        printf("bevels: %d random meshes, %d left open, %d turned over, %d grew, %d points off\n", total, open, inside_out, grew, wild);
+        CHECK(!open && !wild && !grew && !inside_out, "random bevels hold together (%d open, %d turned over, %d grew, %d off, of %d)", open, inside_out, grew, wild, total);
+    }
 
     /* subdivide, then merge back */
     forge_new_cube(&m);

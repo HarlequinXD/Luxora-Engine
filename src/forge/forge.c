@@ -16,7 +16,17 @@ LxForgeFace lx_forge_face_default(void) {
 }
 
 void lx_forge_clear(LxForgeMesh *m) {
-    m->point_count = m->corner_count = m->face_count = 0;
+    m->point_count = m->corner_count = m->face_count = m->bevel_count = 0;
+}
+
+void lx_forge_free_data(LxForgeMesh *m) {
+    lx_free(m->points);
+    lx_free(m->corners);
+    lx_free(m->faces);
+    lx_free(m->bevels);
+    m->points = NULL; m->corners = NULL; m->faces = NULL; m->bevels = NULL;
+    m->point_count = m->corner_count = m->face_count = m->bevel_count = 0;
+    m->point_cap = m->corner_cap = m->face_cap = m->bevel_cap = 0;
 }
 
 int lx_forge_add_point(LxForgeMesh *m, LxVec3 p) {
@@ -34,7 +44,7 @@ static int push_corners(LxForgeMesh *m, const int *points, int count) {
     return first;
 }
 
-static int add_face_like(LxForgeMesh *m, const int *points, int count, const LxForgeFace *like) {
+int lx_forge_add_face_like(LxForgeMesh *m, const int *points, int count, const LxForgeFace *like) {
     if (count < 3) return -1;
     LxForgeFace f = like ? *like : lx_forge_face_default();
     f.first = push_corners(m, points, count);
@@ -49,7 +59,7 @@ int lx_forge_add_face(LxForgeMesh *m, const int *points, int count, int material
     LxForgeFace like = lx_forge_face_default();
     like.material = lx_clampi(material, 0, LX_FORGE_MATERIALS - 1);
     if (like.material >= m->material_count) m->material_count = like.material + 1;
-    return add_face_like(m, points, count, &like);
+    return lx_forge_add_face_like(m, points, count, &like);
 }
 
 /* a face takes new points (its old corners are left behind until the corners are tidied) */
@@ -64,7 +74,7 @@ static void face_set(LxForgeMesh *m, int f, const int *points, int count) {
 }
 
 /* the corners array again in face order, without the ones faces have left behind */
-static void tidy_corners(LxForgeMesh *m) {
+void lx_forge_tidy_corners(LxForgeMesh *m) {
     int n = 0;
     for (int f = 0; f < m->face_count; f++) n += m->faces[f].count;
     if (n == m->corner_count) {
@@ -93,7 +103,7 @@ static int remove_faces(LxForgeMesh *m, const bool *kill) {
         m->faces[n++] = m->faces[f];
     }
     m->face_count = n;
-    tidy_corners(m);
+    lx_forge_tidy_corners(m);
     return gone;
 }
 
@@ -110,8 +120,18 @@ static void remove_unused_points(LxForgeMesh *m) {
     }
     if (n != m->point_count)
         for (int i = 0; i < m->corner_count; i++) m->corners[i] = map[m->corners[i]];
+    int keep = 0;   /* the bevels follow their edges */
+    for (int i = 0; i < m->bevel_count; i++) {
+        LxForgeBevel b = m->bevels[i];
+        if (map[b.a] < 0 || map[b.b] < 0) continue;
+        b.a = map[b.a];
+        b.b = map[b.b];
+        m->bevels[keep++] = b;
+    }
+    m->bevel_count = keep;
     m->point_count = n;
     lx_free(map);
+    lx_forge_bevels_prune(m);
 }
 
 /* corners repeated next to each other go; faces left with under three points are removed */
@@ -130,12 +150,14 @@ static int clean_faces(LxForgeMesh *m) {
     lx_free(kill);
     return killed;
 }
+void lx_forge_clean(LxForgeMesh *m) {
+    clean_faces(m);
+    remove_unused_points(m);
+}
 
 void lx_forge_copy(LxForgeMesh *dst, const LxForgeMesh *src) {
     uint32_t uid = dst->uid;
-    lx_free(dst->points);
-    lx_free(dst->corners);
-    lx_free(dst->faces);
+    lx_forge_free_data(dst);
     *dst = *src;
     dst->uid = uid;
     dst->points = src->point_count ? lx_alloc(sizeof(LxVec3) * (size_t)src->point_count) : NULL;
@@ -144,6 +166,9 @@ void lx_forge_copy(LxForgeMesh *dst, const LxForgeMesh *src) {
     if (src->point_count) memcpy(dst->points, src->points, sizeof(LxVec3) * (size_t)src->point_count);
     if (src->corner_count) memcpy(dst->corners, src->corners, sizeof(int) * (size_t)src->corner_count);
     if (src->face_count) memcpy(dst->faces, src->faces, sizeof(LxForgeFace) * (size_t)src->face_count);
+    dst->bevels = src->bevel_count ? lx_alloc(sizeof(LxForgeBevel) * (size_t)src->bevel_count) : NULL;
+    if (src->bevel_count) memcpy(dst->bevels, src->bevels, sizeof(LxForgeBevel) * (size_t)src->bevel_count);
+    dst->bevel_cap = src->bevel_count;
     dst->point_cap = src->point_count;
     dst->corner_cap = src->corner_count;
     dst->face_cap = src->face_count;
@@ -370,6 +395,13 @@ static bool face_insert_between(LxForgeMesh *m, int f, int a, int b, int w) {
 /* puts w into the middle of edge (a, b) in every face that has the edge, so no face is left with a gap */
 static int split_edge(LxForgeMesh *m, int a, int b, int w) {
     int n = 0;
+    LxForgeEdge whole = {a, b};
+    float bevel = lx_forge_get_bevel(m, whole);
+    if (bevel > 0) {   /* both halves have its bevel */
+        lx_forge_set_bevel(m, &whole, 1, 0);
+        lx_forge_bevel_put(m, a, w, bevel);
+        lx_forge_bevel_put(m, w, b, bevel);
+    }
     for (int f = 0; f < m->face_count; f++) {
         if (face_insert_between(m, f, a, b, w)) n++;
         else if (face_insert_between(m, f, b, a, w)) n++;
@@ -388,7 +420,7 @@ static int split_face(LxForgeMesh *m, int f, int p, int q) {
     for (int i = iq;; i = (i + 1) % n) { b[nb++] = c[i]; if (i == ip) break; }
     LxForgeFace like = m->faces[f];
     face_set(m, f, a, na);
-    int g = add_face_like(m, b, nb, &like);
+    int g = lx_forge_add_face_like(m, b, nb, &like);
     lx_free(a);
     return g;
 }
@@ -462,6 +494,16 @@ static int extrude_group(LxForgeMesh *m, const bool *mask, float distance) {
             if (inside <= 1) { Side s = {a, b, f}; LX_VEC_PUSH(sides, ns, cs, s); }
         }
     }
+    /* bevels round the group go with it; one that ran up to the group carries on along the new sides */
+    for (int i = 0, nb = m->bevel_count; i < nb; i++) {
+        LxForgeBevel b = m->bevels[i];
+        if (b.a >= np || b.b >= np) continue;
+        int first, inside = 0, uses = edges_uses(&e, b.a, b.b, &first);
+        for (int k = 0; k < uses; k++) inside += mask[e.u[first + k].face];
+        if (inside) { m->bevels[i].a = map[b.a]; m->bevels[i].b = map[b.b]; continue; }
+        if (map[b.a] >= 0) lx_forge_bevel_put(m, b.a, map[b.a], b.amount);
+        if (map[b.b] >= 0) lx_forge_bevel_put(m, b.b, map[b.b], b.amount);
+    }
     for (int f = 0; f < face_count; f++) {
         if (!mask[f]) continue;
         int *c = FC(m, f);
@@ -471,7 +513,7 @@ static int extrude_group(LxForgeMesh *m, const bool *mask, float distance) {
         int q[4] = {sides[i].a, sides[i].b, map[sides[i].b], map[sides[i].a]};
         LxForgeFace like = m->faces[sides[i].f];
         like.smooth = 0;
-        add_face_like(m, q, 4, &like);
+        lx_forge_add_face_like(m, q, 4, &like);
     }
     lx_free(sides);
     lx_free(map);
@@ -498,7 +540,8 @@ int lx_forge_extrude_faces(LxForgeMesh *m, const int *faces, int count, float di
             }
             lx_free(one);
         } else done = extrude_group(m, mask, distance);
-        tidy_corners(m);
+        lx_forge_tidy_corners(m);
+        lx_forge_bevels_prune(m);
         m->modelled = true;
     }
     lx_free(mask);
@@ -541,7 +584,7 @@ int lx_forge_extrude_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, 
         int q[4] = {go[i].v, go[i].u, map[go[i].u], map[go[i].v]};
         LxForgeFace like = m->faces[go[i].f];
         like.smooth = 0;
-        add_face_like(m, q, 4, &like);
+        lx_forge_add_face_like(m, q, 4, &like);
         if (out_edges) { out_edges[i].a = map[go[i].u]; out_edges[i].b = map[go[i].v]; }
     }
     lx_free(go);
@@ -561,105 +604,6 @@ int lx_forge_delete_faces(LxForgeMesh *m, const int *faces, int count) {
     }
     lx_free(mask);
     return valid;
-}
-
-/* ---- bevel ---- */
-typedef struct Repl { int from, to; } Repl;   /* point `from` was split, `to` is one of its pieces */
-static void point_family(const Repl *r, int nr, int p, int *out, int *n, int max) {
-    if (*n >= max) return;
-    out[(*n)++] = p;
-    for (int i = 0; i < nr; i++)
-        if (r[i].from == p) point_family(r, nr, r[i].to, out, n, max);
-}
-static LxVec3 slide(const LxForgeMesh *m, int from, int towards, float amount) {
-    LxVec3 a = m->points[from], d = lx_sub3(m->points[towards], a);
-    float l = lx_len3(d);
-    if (l < 1e-9f) return a;
-    return lx_madd3(a, d, lx_minf(amount, l * 0.45f) / l);
-}
-static bool bevel_one(LxForgeMesh *m, int x, int y, float amount, Repl **repl, int *nr, int *cr) {
-    int f1 = face_with_directed(m, x, y, -1, -1), f2 = face_with_directed(m, y, x, -1, -1);
-    if (f1 < 0 || f2 < 0 || f1 == f2) return false;
-    int n1 = m->faces[f1].count, n2 = m->faces[f2].count;
-    int i1x = corner_of(m, f1, x), i2x = corner_of(m, f2, x);
-    int p = FC(m, f1)[(i1x + n1 - 1) % n1];        /* f1: p -> x -> y -> r */
-    int r = FC(m, f1)[(i1x + 2) % n1];
-    int q = FC(m, f2)[(i2x + 1) % n2];             /* f2: s -> y -> x -> q */
-    int s = FC(m, f2)[(i2x + n2 - 2) % n2];
-    if (p == y || q == y || r == x || s == x) return false;   /* a two-sided face */
-    int a1 = lx_forge_add_point(m, slide(m, x, p, amount)), a2 = lx_forge_add_point(m, slide(m, x, q, amount));
-    int b1 = lx_forge_add_point(m, slide(m, y, r, amount)), b2 = lx_forge_add_point(m, slide(m, y, s, amount));
-    /* the two faces lose x and y to their pieces */
-    int *c1 = FC(m, f1);
-    for (int i = 0; i < n1; i++) c1[i] = c1[i] == x ? a1 : c1[i] == y ? b1 : c1[i];
-    int *c2 = FC(m, f2);
-    for (int i = 0; i < n2; i++) c2[i] = c2[i] == x ? a2 : c2[i] == y ? b2 : c2[i];
-    /* the faces past each end */
-    {
-        int g1 = face_with_directed(m, x, p, f1, f2), g2 = face_with_directed(m, q, x, f1, f2);
-        if (g1 >= 0) face_insert_between(m, g1, x, p, a1);
-        if (g2 >= 0) face_insert_between(m, g2, q, x, a2);
-        if (g1 >= 0 && g1 == g2) {
-            int n = m->faces[g1].count, k = 0;
-            int *t = lx_alloc(sizeof(int) * (size_t)n);
-            for (int i = 0; i < n; i++) if (FC(m, g1)[i] != x) t[k++] = FC(m, g1)[i];
-            face_set(m, g1, t, k);
-            lx_free(t);
-        } else if (g1 >= 0 && g2 >= 0) {
-            int tri[3] = {x, a2, a1};
-            LxForgeFace like = m->faces[g1];
-            add_face_like(m, tri, 3, &like);
-        }
-    }
-    {
-        int g1 = face_with_directed(m, r, y, f1, f2), g2 = face_with_directed(m, y, s, f1, f2);
-        if (g1 >= 0) face_insert_between(m, g1, r, y, b1);
-        if (g2 >= 0) face_insert_between(m, g2, y, s, b2);
-        if (g1 >= 0 && g1 == g2) {
-            int n = m->faces[g1].count, k = 0;
-            int *t = lx_alloc(sizeof(int) * (size_t)n);
-            for (int i = 0; i < n; i++) if (FC(m, g1)[i] != y) t[k++] = FC(m, g1)[i];
-            face_set(m, g1, t, k);
-            lx_free(t);
-        } else if (g1 >= 0 && g2 >= 0) {
-            int tri[3] = {y, b1, b2};
-            LxForgeFace like = m->faces[g1];
-            add_face_like(m, tri, 3, &like);
-        }
-    }
-    /* the new slanted face */
-    int quad[4] = {b1, a1, a2, b2};
-    LxForgeFace like = m->faces[f1];
-    like.smooth = 0;
-    add_face_like(m, quad, 4, &like);
-    Repl rs[4] = {{x, a1}, {x, a2}, {y, b1}, {y, b2}};
-    for (int i = 0; i < 4; i++) LX_VEC_PUSH(*repl, *nr, *cr, rs[i]);
-    return true;
-}
-int lx_forge_bevel_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float amount) {
-    if (amount <= 0) return 0;
-    Repl *repl = NULL;
-    int nr = 0, cr = 0, done = 0;
-    for (int i = 0; i < count; i++) {
-        if (!edge_ok(m, edges[i])) continue;
-        /* an edge an earlier bevel cut into: look for it among its ends' pieces */
-        int fa[16], fb[16], na = 0, nb = 0;
-        point_family(repl, nr, edges[i].a, fa, &na, 16);
-        point_family(repl, nr, edges[i].b, fb, &nb, 16);
-        bool ok = false;
-        for (int u = 0; u < na && !ok; u++)
-            for (int v = 0; v < nb && !ok; v++)
-                if (face_with_directed(m, fa[u], fb[v], -1, -1) >= 0 && face_with_directed(m, fb[v], fa[u], -1, -1) >= 0)
-                    ok = bevel_one(m, fa[u], fb[v], amount, &repl, &nr, &cr);
-        done += ok;
-    }
-    lx_free(repl);
-    if (done) {
-        clean_faces(m);
-        remove_unused_points(m);
-        m->modelled = true;
-    }
-    return done;
 }
 
 /* ---- edge loops ---- */
@@ -728,7 +672,7 @@ int lx_forge_insert_edge_loop(LxForgeMesh *m, LxForgeEdge across, float t) {
     lx_free(mid);
     lx_free(ring);
     lx_free(quads);
-    tidy_corners(m);
+    lx_forge_tidy_corners(m);
     m->modelled = true;
     return cuts;
 }
@@ -747,7 +691,7 @@ int lx_forge_subdivide_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count
         }
         done++;
     }
-    if (done) { tidy_corners(m); m->modelled = true; }
+    if (done) { lx_forge_tidy_corners(m); m->modelled = true; }
     return done;
 }
 
@@ -787,12 +731,12 @@ int lx_forge_subdivide_faces(LxForgeMesh *m, const int *faces, int count) {
             int prev = c[(i + n - 1) % n], next = c[(i + 1) % n];
             int q[4] = {c[i], next, centre, prev};
             if (first) { face_set(m, f, q, 4); first = false; }
-            else add_face_like(m, q, 4, &like);
+            else lx_forge_add_face_like(m, q, 4, &like);
         }
         lx_free(c);
     }
     lx_free(mask);
-    tidy_corners(m);
+    lx_forge_tidy_corners(m);
     m->modelled = true;
     return valid;
 }
@@ -826,7 +770,7 @@ static int connect_marked(LxForgeMesh *m, const bool *mark) {
                 piece[np++] = cc[j];
                 piece[np++] = centre;
                 if (first) { face_set(m, f, piece, np); first = false; }
-                else add_face_like(m, piece, np, &like);
+                else lx_forge_add_face_like(m, piece, np, &like);
                 i = j;
             }
             lx_free(piece);
@@ -834,7 +778,7 @@ static int connect_marked(LxForgeMesh *m, const bool *mark) {
             done++;
         }
     }
-    if (done) { tidy_corners(m); m->modelled = true; }
+    if (done) { lx_forge_tidy_corners(m); m->modelled = true; }
     return done;
 }
 int lx_forge_connect_points(LxForgeMesh *m, const int *points, int count) {
@@ -857,7 +801,7 @@ int lx_forge_connect_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count) 
     for (int i = before; i < m->point_count; i++) mark[i] = true;
     int done = connect_marked(m, mark);
     lx_free(mark);
-    tidy_corners(m);
+    lx_forge_tidy_corners(m);
     m->modelled = true;
     return done;
 }
@@ -899,7 +843,7 @@ int lx_forge_merge_faces(LxForgeMesh *m, const int *faces, int count) {
     if (!bad && nl >= 3) {
         LxForgeFace like = m->faces[keep];
         remove_faces(m, mask);
-        add_face_like(m, loop, nl, &like);
+        lx_forge_add_face_like(m, loop, nl, &like);
         remove_unused_points(m);
         m->modelled = true;
         merged = valid;
@@ -924,14 +868,14 @@ int lx_forge_triangulate_faces(LxForgeMesh *m, const int *faces, int count) {
         for (int k = 0; k < t; k++) {
             int q[3] = {c[tri[k * 3]], c[tri[k * 3 + 1]], c[tri[k * 3 + 2]]};
             if (k == 0) face_set(m, f, q, 3);
-            else add_face_like(m, q, 3, &like);
+            else lx_forge_add_face_like(m, q, 3, &like);
         }
         lx_free(tri);
         lx_free(c);
         done++;
     }
     lx_free(mask);
-    if (done) { tidy_corners(m); m->modelled = true; }
+    if (done) { lx_forge_tidy_corners(m); m->modelled = true; }
     return done;
 }
 
@@ -961,6 +905,12 @@ static int merge_points(LxForgeMesh *m, int *group_of /* point -> representative
         if (group_of[m->corners[i]] >= 0) m->corners[i] = group_of[m->corners[i]];
     lx_free(sum);
     lx_free(n);
+    int was = m->bevel_count;   /* bevels whose edges became one edge become one too */
+    m->bevel_count = 0;
+    for (int i = 0; i < was; i++) {
+        LxForgeBevel b = m->bevels[i];
+        lx_forge_bevel_put(m, group_of[b.a] >= 0 ? group_of[b.a] : b.a, group_of[b.b] >= 0 ? group_of[b.b] : b.b, b.amount);
+    }
     if (merged) {
         clean_faces(m);
         remove_unused_points(m);
@@ -1024,7 +974,7 @@ int lx_forge_fill_hole(LxForgeMesh *m, const LxForgeEdge *edges, int count) {
             p = hole_next[p];
         } while (p >= 0 && p != s);
         if (ok && p == s && nl >= 3) {
-            add_face_like(m, loop, nl, NULL);
+            lx_forge_add_face_like(m, loop, nl, NULL);
             filled++;
         }
     }
@@ -1050,7 +1000,7 @@ int lx_forge_bridge_edges(LxForgeMesh *m, LxForgeEdge a, LxForgeEdge b) {
         if (!dup) q[n++] = pts[i];
     }
     if (n < 3) return 0;
-    add_face_like(m, q, n, &m->faces[face_of_edge(m, a.a, a.b, &fa)]);
+    lx_forge_add_face_like(m, q, n, &m->faces[face_of_edge(m, a.a, a.b, &fa)]);
     m->modelled = true;
     return 1;
 }
@@ -1070,10 +1020,13 @@ int lx_forge_detach_faces(LxForgeMesh *m, const int *faces, int count, LxForgeMe
                 if (map[p] < 0) map[p] = lx_forge_add_point(into, m->points[p]);
                 t[i] = map[p];
             }
-            add_face_like(into, t, n, &m->faces[f]);
+            lx_forge_add_face_like(into, t, n, &m->faces[f]);
             if (m->faces[f].material >= into->material_count) into->material_count = m->faces[f].material + 1;
             lx_free(t);
         }
+        for (int i = 0; i < m->bevel_count; i++)
+            if (map[m->bevels[i].a] >= 0 && map[m->bevels[i].b] >= 0) lx_forge_bevel_put(into, map[m->bevels[i].a], map[m->bevels[i].b], m->bevels[i].amount);
+        lx_forge_bevels_prune(into);
         for (int s = 0; s < LX_FORGE_MATERIALS; s++) lx_strcpy(into->materials[s], LX_REF_MAX, m->materials[s]);
         if (into->material_count < 1) into->material_count = 1;
         into->modelled = true;

@@ -78,9 +78,7 @@ void lx_forge_component_free(LxForgeMesh *m) {
     if (!m) return;
     Built *b = built_find(m->uid);
     if (b) built_release(b, false);   /* the parts are children: they go with the object */
-    lx_free(m->points);
-    lx_free(m->corners);
-    lx_free(m->faces);
+    lx_forge_free_data(m);
     lx_free(m);
 }
 
@@ -123,6 +121,11 @@ void lx_forge_write(LxStrBuf *sb, const LxForgeMesh *m) {
         lx_sb_printf(sb, "\n");
         if (F->uv_scale.x != 1 || F->uv_scale.y != 1 || F->uv_offset.x != 0 || F->uv_offset.y != 0 || F->uv_rotation != 0)
             lx_sb_printf(sb, "forge.uv = %.6g %.6g %.6g %.6g %.6g\n", F->uv_scale.x, F->uv_scale.y, F->uv_offset.x, F->uv_offset.y, F->uv_rotation);
+    }
+    for (int i = 0; i < m->bevel_count; i += 16) {
+        lx_sb_printf(sb, "forge.bevel =");
+        for (int k = i; k < i + 16 && k < m->bevel_count; k++) lx_sb_printf(sb, " %d %d %.6g", m->bevels[k].a, m->bevels[k].b, m->bevels[k].amount);
+        lx_sb_printf(sb, "\n");
     }
 }
 
@@ -183,6 +186,11 @@ void lx_forge_read(LxForgeMesh *m, const char *field, const char *value) {
             f = m->face_count - 1;
         }
         if (f >= 0) m->faces[f].smooth = lx_maxi(vals[1], 0);
+    } else if (!strcmp(field, "bevel")) {
+        LxForgeBevel b;
+        int used = 0;
+        for (const char *p = value; sscanf(p, "%d %d %f%n", &b.a, &b.b, &b.amount, &used) == 3; p += used)
+            if (b.a >= 0 && b.b >= 0 && b.a < m->point_count && b.b < m->point_count && b.amount > 0) lx_forge_bevel_put(m, b.a, b.b, b.amount);
     } else if (!strcmp(field, "uv") && m->face_count) {
         LxForgeFace *F = &m->faces[m->face_count - 1];
         sscanf(value, "%f %f %f %f %f", &F->uv_scale.x, &F->uv_scale.y, &F->uv_offset.x, &F->uv_offset.y, &F->uv_rotation);
@@ -207,6 +215,7 @@ static uint64_t data_hash(const LxForgeMesh *m) {
         h = fnv(h, &F->uv_scale, sizeof(float) * 5);
         h = fnv(h, FC(m, f), sizeof(int) * (size_t)F->count);
     }
+    if (m->bevel_count) h = fnv(h, m->bevels, sizeof(LxForgeBevel) * (size_t)m->bevel_count);
     return h;
 }
 
@@ -281,6 +290,15 @@ static LxMesh *build_slot(const LxForgeMesh *m, int slot, const LxVec3 *fn, cons
 }
 
 static void build(const LxForgeMesh *m, Built *b, bool full) {
+    if (m->bevel_count) {   /* what's drawn has its bevels cut in */
+        LxForgeMesh cut;
+        memset(&cut, 0, sizeof cut);
+        lx_forge_bevelled(m, &cut);
+        cut.uid = m->uid;
+        build(&cut, b, full);
+        lx_forge_free_data(&cut);
+        return;
+    }
     LxVec3 *fn = lx_alloc(sizeof(LxVec3) * (size_t)(m->face_count + 1));
     for (int f = 0; f < m->face_count; f++) fn[f] = lx_forge_face_normal(m, f);
     /* the faces round each point, for smoothing groups */

@@ -735,6 +735,7 @@ typedef struct LxForgeFace {
     float uv_rotation;            /* degrees */
 } LxForgeFace;
 typedef struct LxForgeEdge { int a, b; } LxForgeEdge;   /* points at its two ends (either order) */
+typedef struct LxForgeBevel { int a, b; float amount; } LxForgeBevel;   /* a bevelled edge, and how wide (metres each side) */
 typedef struct LxForgeMesh {
     LxVec3 *points;               /* local space */
     int point_count, point_cap;
@@ -742,6 +743,8 @@ typedef struct LxForgeMesh {
     int corner_count, corner_cap;
     LxForgeFace *faces;
     int face_count, face_cap;
+    LxForgeBevel *bevels;         /* not cut in: the edges above stay sharp, and what's drawn is made from both */
+    int bevel_count, bevel_cap;
     int material_count;           /* slots in use (1..LX_FORGE_MATERIALS); slot 0 is the Mesh Renderer's material */
     char materials[LX_FORGE_MATERIALS][LX_REF_MAX];
     LxForgeShapeDesc shape;       /* what it was made as */
@@ -773,7 +776,11 @@ void lx_forge_move_points(LxForgeMesh *m, const int *points, int count, LxVec3 d
 int lx_forge_extrude_faces(LxForgeMesh *m, const int *faces, int count, float distance, bool each_alone);
 int lx_forge_extrude_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float distance, LxForgeEdge *out_edges);
 int lx_forge_delete_faces(LxForgeMesh *m, const int *faces, int count);   /* points nothing uses go too (renumbered) */
-int lx_forge_bevel_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float amount);
+int lx_forge_set_bevel(LxForgeMesh *m, const LxForgeEdge *edges, int count, float amount);   /* keeps the edges; 0 takes it off */
+float lx_forge_get_bevel(const LxForgeMesh *m, LxForgeEdge e);           /* 0 = that edge isn't bevelled */
+int lx_forge_bevelled(const LxForgeMesh *m, LxForgeMesh *out);           /* the shape with its bevels cut in; returns how many */
+int lx_forge_apply_bevels(LxForgeMesh *m);                               /* cuts them in for good, as faces of their own */
+int lx_forge_bevel_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float amount);   /* both at once */
 int lx_forge_insert_edge_loop(LxForgeMesh *m, LxForgeEdge across, float t);   /* a loop cutting this edge (t 0..1 along it) */
 int lx_forge_subdivide_faces(LxForgeMesh *m, const int *faces, int count);
 int lx_forge_subdivide_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, int cuts);

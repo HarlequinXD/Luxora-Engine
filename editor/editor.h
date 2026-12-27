@@ -313,6 +313,8 @@ int ed_forge_selection_count(void);       /* smoke test helpers */
 void ed_forge_test_pick_face_facing(LxVec3 normal);
 bool ed_forge_test_tool(const char *name);
 void ed_forge_test_adjust(float distance);
+int ed_forge_test_bevel(int what, float width);
+void ed_forge_demo(int stage);
 void ed_forge_test_pick_edge_along(LxVec3 dir);
 /* viewport.c: the move / rotate / scale gizmo, for tools that move things other than objects */
 int ed_gizmo_pick(LxVec3 centre, const LxVec3 axes[3]);    /* -1 none, 0..2 an axis, 3 the middle */

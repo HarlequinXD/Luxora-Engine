@@ -1228,6 +1228,28 @@ static void s_forge_face(void) {
     ed_forge_test_pick_face_facing(lx_v3(0, 1, 0));
     SMOKE_CHECK(ed_forge_editing() && ed_forge_selection_count() == 1, "Face mode, the top face picked");
 }
+static void s_forge_bevel(void) {
+    LxForgeMesh *m = smoke_forge(), cut;
+    memset(&cut, 0, sizeof cut);
+    ed_forge_set_mode(3);
+    ed_forge_test_pick_face_facing(lx_v3(0, 1, 0));
+    SMOKE_CHECK(ed_forge_test_tool("Bevel") && m->bevel_count == 4 && m->face_count == 6, "bevel the top face: four bevels, the cube still sharp underneath");
+    SMOKE_CHECK(ed_forge_selection_count() == 1, "the face is still picked");
+    SMOKE_CHECK(ed_forge_test_bevel(0, 0.1f) == 4 && NEAR_EPS(m->bevels[0].amount, 0.1f, 1e-5f), "its width can be changed");
+    ed_forge_set_mode(2);
+    ed_forge_test_pick_edge_along(lx_v3(0, 1, 0));
+    SMOKE_CHECK(ed_forge_test_tool("Bevel") && m->bevel_count == 5, "then bevel an upright edge that meets it");
+    SMOKE_CHECK(lx_forge_bevelled(m, &cut) == 5 && lx_forge_is_closed(&cut), "they join up without a gap");
+    SMOKE_CHECK(ed_forge_test_bevel(1, 0) == 4, "take that one off again");
+    ed_undo();
+    SMOKE_CHECK(smoke_forge()->bevel_count == 5, "undo puts it back");
+    ed_forge_set_mode(3);
+    SMOKE_CHECK(ed_forge_test_bevel(2, 0) == 0 && smoke_forge()->face_count == cut.face_count, "Apply All makes them faces");
+    for (int i = 0; i < 4; i++) ed_undo();
+    SMOKE_CHECK(smoke_forge()->bevel_count == 0 && smoke_forge()->face_count == 6, "and undo goes all the way back to the plain cube");
+    lx_free(cut.points); lx_free(cut.corners); lx_free(cut.faces);
+    ed_forge_set_mode(0);
+}
 static void s_forge_extrude(void) {
     SMOKE_CHECK(ed_forge_test_tool("Extrude"), "the Extrude tool runs");
     LxForgeMesh *m = smoke_forge();
@@ -1461,6 +1483,7 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {337, s_sg_stopped, "back in edit mode"},
     {339, s_create_graphs, "the content browser creates State and Animator Graphs"},
     {341, s_forge_make, "Lux Forge: create a Forge Cube"},
+    {342, s_forge_bevel, "Lux Forge: bevels"},
     {343, s_forge_face, "Lux Forge: Face mode, pick the top"},
     {345, s_forge_extrude, "Lux Forge: extrude"},
     {346, s_forge_adjust, "Lux Forge: adjust the extrude afterwards"},
