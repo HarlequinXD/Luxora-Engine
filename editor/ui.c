@@ -1953,8 +1953,8 @@ static void process_input(UiCtx *ui, float dt) {
 
     /* wheel scrolling */
     float wheel = lx_mouse_wheel();
-    if (wheel != 0 && h) {
-        UiNode *sc = find_handler(h, 2);
+    if (wheel != 0 && ui->hot) {   /* over a faded control too: the panel under it still scrolls */
+        UiNode *sc = find_handler(ui->hot, 2);
         if (sc) sc->scroll_pos = lx_clampf(sc->scroll_pos - wheel * S(ui, 48), 0, sc->scroll_max);
     }
 
@@ -2149,9 +2149,12 @@ static void draw_children(UiCtx *ui, UiNode *n) {
 
 static void draw_field_bg(UiCtx *ui, UiNode *n) {
     const UiTheme *t = &ui->theme;
-    uint32_t bg = n->bg ? n->bg : (n->hover || n->editing ? t->field_hover : t->field);
+    bool hover = n->hover && !n->disabled;   /* a field that is off doesn't light up as if it could be used */
+    uint32_t bg = n->bg ? n->bg : (hover || n->editing ? t->field_hover : t->field);
+    if (n->disabled) bg = ui_alpha(bg, 0.45f);
     ui_draw_rect(ui, n->x, n->y, n->cw, n->ch, bg, S(ui, n->radius));
-    uint32_t border = n->editing ? t->accent : (n->hover ? t->border_light : t->border);
+    uint32_t border = n->editing ? t->accent : (hover ? t->border_light : t->border);
+    if (n->disabled) border = ui_alpha(border, 0.5f);
     ui_draw_border(ui, n->x, n->y, n->cw, n->ch, border, S(ui, n->radius), lx_maxf(1, S(ui, 1)));
 }
 
@@ -2307,20 +2310,20 @@ static void draw_node(UiCtx *ui, UiNode *n) {
         draw_field_bg(ui, n);
         float v = n->i ? (float)*n->i : (n->f ? *n->f : 0);
         float tt = lx_clampf((v - n->minv) / lx_maxf(1e-6f, n->maxv - n->minv), 0, 1);
-        float fa = n->hover ? 0.78f : 0.62f;   
+        float fa = n->disabled ? 0.18f : n->hover ? 0.78f : 0.62f;   
         ui_draw_rect_gradient(ui, n->x + S(ui, 1), n->y + S(ui, 1), (n->cw - S(ui, 2)) * tt, n->ch - S(ui, 2), ui_alpha(UI_HEX(0x2b4a86), fa),
                               ui_alpha(t->accent_top, fa), S(ui, n->radius), true);
         char buf[64];
         value_to_text(n, buf, sizeof buf);
         float tw = ui_text_width(ui, n->font, buf);
-        ui_draw_text(ui, n->font, n->x + (n->cw - tw) * 0.5f, text_y(ui, n, n->font), buf, t->text);
+        ui_draw_text(ui, n->font, n->x + (n->cw - tw) * 0.5f, text_y(ui, n, n->font), buf, n->disabled ? t->text_disabled : t->text);
         break;
     }
     case UI_DROPDOWN: {
         draw_field_bg(ui, n);
         const char *cur = (n->i && *n->i >= 0 && *n->i < n->option_count) ? n->options[*n->i] : "";
-        draw_text_fit(ui, n->font, n->x + S(ui, 8), text_y(ui, n, n->font), cur, t->text, n->cw - S(ui, 30));
-        ui_draw_icon(ui, UI_ICON_CHEVRON_DOWN, n->x + n->cw - S(ui, 20), n->y + (n->ch - S(ui, 14)) * 0.5f, S(ui, 14), t->text_dim);
+        draw_text_fit(ui, n->font, n->x + S(ui, 8), text_y(ui, n, n->font), cur, n->disabled ? t->text_disabled : t->text, n->cw - S(ui, 30));
+        ui_draw_icon(ui, UI_ICON_CHEVRON_DOWN, n->x + n->cw - S(ui, 20), n->y + (n->ch - S(ui, 14)) * 0.5f, S(ui, 14), n->disabled ? t->text_disabled : t->text_dim);
         break;
     }
     case UI_COLOR: {

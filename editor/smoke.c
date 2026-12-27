@@ -1777,14 +1777,17 @@ static UiNode *find_drop(UiNode *n, const int *v) {
 }
 static void s_grain_off(void) { if (ED.inspector_tabs) ED.inspector_tabs->tab_index = 1; lx_graphics_settings()->film_grain = ED.project.graphics.film_grain = 0; }
 static void s_grain_on(void) {
-    UiNode *d = find_drop(ED.lighting_panel, &lx_graphics_settings()->grain_style);
-    SMOKE_CHECK(d && d->disabled, "with no grain its style is faded and off");
-    lx_graphics_settings()->film_grain = ED.project.graphics.film_grain = 0.5f;
-    lx_graphics_settings()->grain_style = LX_GRAIN_HORROR;
+    LxGraphicsSettings *g = lx_graphics_settings();
+    UiNode *d = find_drop(ED.lighting_panel, &g->grain_style);
+    SMOKE_CHECK(d && !d->disabled && d->on_change, "the grain style can be chosen with no grain yet");
+    if (!d) return;
+    *d->i = LX_GRAIN_HORROR;
+    d->on_change(d);
+    SMOKE_CHECK(g->film_grain > 0 && ED.project.graphics.film_grain > 0 && ED.project.graphics.grain_style == LX_GRAIN_HORROR, "...and choosing one turns some on");
 }
 static void s_grain_check(void) {
     UiNode *d = find_drop(ED.lighting_panel, &lx_graphics_settings()->grain_style);
-    SMOKE_CHECK(d && !d->disabled, "...and can be chosen once there is some");
+    SMOKE_CHECK(d && !d->disabled, "the grain style stays usable");
     smoke_shot("grain_horror.ppm");
     lx_graphics_settings()->film_grain = ED.project.graphics.film_grain = 0;
     lx_graphics_settings()->grain_style = LX_GRAIN_MONO;
@@ -1899,8 +1902,8 @@ static const struct { int frame; SmokeFn fn; const char *what; } TPL_STEPS[] = {
     {484, s_cut_stop, "stop"},
     {488, s_cut_done, "back to normal"},
     {490, s_grain_off, "the Rendering tab, no film grain"},
-    {493, s_grain_on, "turn it up, horror style"},
-    {497, s_grain_check, "its settings wake up"},
+    {493, s_grain_on, "choose the horror grain"},
+    {497, s_grain_check, "picture of the horror grain"},
 };
 static int g_tpl_base = -1;
 

@@ -1519,19 +1519,26 @@ static bool g_open_env = true, g_open_gi = true, g_open_shadow = true, g_open_po
 static bool g_open_quality = true, g_open_ao = true, g_open_lens = true, g_open_grade = true, g_open_detail = true;
 
 const char *const ED_GRAIN_STYLES[3] = {"Black and White", "Coloured", "Horror"};
-/* safeguard: with no grain there is nothing to style, so these are faded and off until there is */
+/* safeguard: with no grain its size means nothing, so that is faded and off until there is some */
 void ed_grain_frame(UiNode *n) {
     bool off = ED.project.graphics.film_grain <= 0;
     if (n->disabled == off && n->tooltip[0]) return;
     n->disabled = off;
-    lx_strcpy(n->tooltip, sizeof n->tooltip, off ? "Turn Film Grain up first"
-              : n->type == UI_DROPDOWN ? "Coloured: red, green and blue speckle. Horror: dirty red grain that crawls in the shadows"
-                                       : "Fine to coarse");
+    lx_strcpy(n->tooltip, sizeof n->tooltip, off ? "Choose a Grain Style, or turn Film Grain up, first" : "Fine to coarse");
 }
+/* choosing a coloured style with no grain turns some on: picking one is asking to see it */
+void ed_grain_picked(LxGraphicsSettings *g) {
+    if (g->grain_style != LX_GRAIN_MONO && g->film_grain <= 0) g->film_grain = 0.35f;
+}
+static const char GRAIN_TIP[] = "Coloured: red, green and blue speckle. Horror: dirty red grain that crawls in the shadows";
 static void graphics_changed(UiNode *n) {
     LX_UNUSED(n);
     ED.project.graphics = *lx_graphics_settings();
     lx_project_save(&ED.project);
+}
+static void grain_style_changed(UiNode *n) {
+    ed_grain_picked(lx_graphics_settings());
+    graphics_changed(n);
 }
 static void quality_changed(UiNode *n) {
     lx_graphics_apply_preset(lx_graphics_settings(), g_quality);
@@ -1970,8 +1977,8 @@ static void lighting_frame(UiNode *body) {
     UiNode *gs = ui_dropdown(ui, row, &g->grain_style, ED_GRAIN_STYLES, 3);
     gs->grow = 1;
     gs->h = 22;
-    gs->on_change = graphics_changed;
-    gs->on_frame = ed_grain_frame;
+    gs->on_change = grain_style_changed;
+    lx_strcpy(gs->tooltip, sizeof gs->tooltip, GRAIN_TIP);
     UiNode *gz = slider_row(sec, "Grain Size", &g->grain_size, 1, 4);
     gz->on_change = graphics_changed;
     gz->on_frame = ed_grain_frame;

@@ -277,6 +277,7 @@ void ed_materials_flush(bool force);
 LxVec3 ed_spawn_point(void);              /* in front of the editor camera, on the ground */
 extern const char *const ED_GRAIN_STYLES[3];   /* panels.c */
 void ed_grain_frame(UiNode *n);
+void ed_grain_picked(LxGraphicsSettings *g);
 /* prefabs.c */
 LxEntity ed_prefab_root(LxEntity e);
 bool ed_prefab_create(LxEntity e, const char *dir);

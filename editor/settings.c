@@ -120,6 +120,10 @@ static void build_general(UiNode *b) {
 
 /* ---------------- Graphics ---------------- */
 static const char *QUALITY[] = {"Low", "Medium", "High", "Ultra"};
+static void grain_style_set(UiNode *n) {
+    ed_grain_picked(&ED.project.graphics);
+    save_project(n);
+}
 static void preset_changed(UiNode *n) {
     lx_graphics_apply_preset(&ED.project.graphics, ED.project.graphics.quality_preset);
     save_project(n);
@@ -188,7 +192,7 @@ static void build_graphics(UiNode *b) {
     row_slider(s, "Vignette", &g->vignette, 0, 1);
     row_slider(s, "Colour Fringes", &g->chromatic_aberration, 0, 1);
     row_slider(s, "Film Grain", &g->film_grain, 0, 1);
-    row_drop(s, "Grain Style", &g->grain_style, ED_GRAIN_STYLES, 3)->on_frame = ed_grain_frame;
+    row_drop(s, "Grain Style", &g->grain_style, ED_GRAIN_STYLES, 3)->on_change = grain_style_set;
     row_slider(s, "Grain Size", &g->grain_size, 1, 4)->on_frame = ed_grain_frame;
     s = ed_section(b, UI_ICON_MATERIAL, "Colour Grading", &g_dummy_open, NULL);
     row_slider(s, "Exposure", &g->exposure, 0.1f, 4.0f);
