@@ -3,7 +3,7 @@
 #include "forge_internal.h"
 
 static const char *k_names[LX_FORGE_SHAPE_COUNT] = {
-    "Forge Cube", "Plane", "Stairs", "Curved Stairs", "Arch", "Door", "Pipe", "Cylinder", "Cone", "Prism", "Sphere", "Torus"};
+    "Forge Cube", "Plane", "Stairs", "Curved Stairs", "Arch", "Door", "Pipe", "Cylinder", "Cone", "Prism", "Sphere", "Torus", "Building"};
 const char *lx_forge_shape_name(LxForgeShape s) { return (unsigned)s < LX_FORGE_SHAPE_COUNT ? k_names[s] : "Forge Mesh"; }
 
 void lx_forge_shape_defaults(LxForgeShapeDesc *d, LxForgeShape shape) {
@@ -24,6 +24,7 @@ void lx_forge_shape_defaults(LxForgeShapeDesc *d, LxForgeShape shape) {
     case LX_FORGE_PIPE: d->size = lx_v3(2, 2, 2); d->thickness = 0.25f; break;
     case LX_FORGE_CYLINDER: case LX_FORGE_CONE: d->size = lx_v3(1, 2, 1); break;
     case LX_FORGE_TORUS: d->size = lx_v3(2, 0.5f, 2); d->thickness = 0.5f; d->steps = 8; break;
+    case LX_FORGE_BUILDING: d->size = lx_v3(6, 2.8f, 4); break;
     default: break;
     }
 }
@@ -101,6 +102,10 @@ void lx_forge_make_shape(LxForgeMesh *m, const LxForgeShapeDesc *in) {
     float W = d.size.x, H = d.size.y, D = d.size.z;
     int seg = lx_clampi(d.segments, 3, 128);
     switch (d.shape) {
+    case LX_FORGE_BUILDING:   /* from its plan, if it has one already */
+        if (m->plan) lx_forge_build_plan(m);
+        else lx_forge_plan_start(m);
+        break;
     default:
     case LX_FORGE_CUBE:
         lx_forge_add_box(m, lx_v3(-W / 2, 0, -D / 2), lx_v3(W / 2, H, D / 2));

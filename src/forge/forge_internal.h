@@ -1,6 +1,7 @@
-/* Lux Forge: what the four files of src/forge share.
+/* Lux Forge: what the five files of src/forge share.
  *   forge.c         points and faces, the questions you can ask about them, and every modelling operation
  *   forge_bevel.c   bevels: kept as a list beside the mesh, and the shape worked out from the two
+ *   forge_plan.c    buildings: a plan of walls, openings and stairs, and the mesh made from it
  *   forge_shapes.c  the shapes a Forge Mesh starts as
  *   forge_mesh.c    the component: saving and loading, copies, and the meshes it draws and collides with */
 #ifndef LX_FORGE_INTERNAL_H
@@ -19,6 +20,35 @@ void lx_forge_clean(LxForgeMesh *m);                /* repeated corners, faces w
 void lx_forge_free_data(LxForgeMesh *m);            /* everything it holds (not the struct itself) */
 void lx_forge_bevel_put(LxForgeMesh *m, int a, int b, float amount);
 void lx_forge_bevels_prune(LxForgeMesh *m);         /* forgets bevels whose edge has gone */
+/* buildings */
+enum { LX_FORGE_SHOW_ALL, LX_FORGE_SHOW_INSIDE };
+LxForgePlan *lx_forge_plan_new(void);
+LxForgePlan *lx_forge_plan_copy(const LxForgePlan *p);
+void lx_forge_plan_free(LxForgePlan *p);
+void lx_forge_plan_start(LxForgeMesh *m);
+bool lx_forge_plan_join(LxForgePlan *p);
+const char *lx_forge_plan_problem(const LxForgePlan *p);
+const char *lx_forge_plan_try(LxForgeMesh *m, LxForgePlan *next);   /* takes `next`: joined and built, or let go and why */
+void lx_forge_plan_move_node(LxForgePlan *p, int n, float x, float z);
+int lx_forge_plan_node_on(const LxForgePlan *p, int n, int level);
+void lx_forge_plan_remove_wall(LxForgePlan *p, int w);
+void lx_forge_plan_remove_opening(LxForgePlan *p, int i);
+void lx_forge_plan_remove_stairs(LxForgePlan *p, int i);
+bool lx_forge_plan_fit(const LxForgePlan *p, int self, LxForgeOpening *o);
+bool lx_forge_opening_rect(const LxForgePlan *p, int i, float *lo, float *hi, float *y0, float *y1);
+LxForgeOpening lx_forge_opening_default(int kind);
+LxForgeStairs lx_forge_stairs_default(const LxForgePlan *p, int level);
+const char *lx_forge_opening_name(int kind);
+bool lx_forge_opening_is_window(int kind);
+const char *lx_forge_slot_name(int slot);
+LxVec2 lx_forge_node_at(const LxForgePlan *p, int n);   /* (x, -z) */
+int lx_forge_wall_level(const LxForgePlan *p, int w);
+float lx_forge_wall_length(const LxForgePlan *p, int w);
+float lx_forge_level_base(const LxForgePlan *p, int level);
+void lx_forge_build_plan_view(LxForgeMesh *m, const LxForgePlan *p, int show, int top_level);
+void lx_forge_plan_write(struct LxStrBuf *sb, const LxForgePlan *p);
+bool lx_forge_plan_read(LxForgeMesh *m, const char *field, const char *value);
+void lx_forge_show_inside(uint32_t uid, int level);   /* the editor: draw this building open, up to a storey (-1: none) */
 /* adds a face and turns it round if it would face away from `outward` (shapes use this) */
 int lx_forge_add_face_facing(LxForgeMesh *m, const int *points, int count, int material, LxVec3 outward);
 /* a solid made by pushing a flat outline straight through: outline in (u, v), each point mapped by

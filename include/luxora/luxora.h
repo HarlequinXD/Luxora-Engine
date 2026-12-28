@@ -713,6 +713,7 @@ void lx_terrain_stream(LxScene *s, LxVec3 focus);              /* load chunks ar
 typedef enum LxForgeShape {
     LX_FORGE_CUBE, LX_FORGE_PLANE, LX_FORGE_STAIRS, LX_FORGE_CURVED_STAIRS, LX_FORGE_ARCH, LX_FORGE_DOOR,
     LX_FORGE_PIPE, LX_FORGE_CYLINDER, LX_FORGE_CONE, LX_FORGE_PRISM, LX_FORGE_SPHERE, LX_FORGE_TORUS,
+    LX_FORGE_BUILDING,            /* made from a plan of walls: see LxForgePlan */
     LX_FORGE_SHAPE_COUNT
 } LxForgeShape;
 typedef struct LxForgeShapeDesc {
@@ -736,6 +737,28 @@ typedef struct LxForgeFace {
 } LxForgeFace;
 typedef struct LxForgeEdge { int a, b; } LxForgeEdge;   /* points at its two ends (either order) */
 typedef struct LxForgeBevel { int a, b; float amount; } LxForgeBevel;   /* a bevelled edge, and how wide (metres each side) */
+/* A Building's plan: per storey, points on the ground, walls between them, and what's in the walls. The mesh is made
+ * from it (lx_forge_build_plan) and never edited itself, so everything can be moved, resized or taken out again. */
+#define LX_FORGE_LEVELS 16
+enum { LX_FORGE_SLOT_EXTERIOR, LX_FORGE_SLOT_INTERIOR, LX_FORGE_SLOT_TRIM, LX_FORGE_SLOT_FLOOR, LX_FORGE_SLOT_CEILING, LX_FORGE_SLOT_ROOF, LX_FORGE_SLOT_GLASS, LX_FORGE_SLOT_COUNT };
+typedef enum LxForgeOpeningKind { LX_FORGE_DOORWAY, LX_FORGE_ARCHWAY, LX_FORGE_GRAND_DOORWAY, LX_FORGE_WINDOW, LX_FORGE_ARCHED_WINDOW, LX_FORGE_WIDE_OPENING, LX_FORGE_OPENING_COUNT } LxForgeOpeningKind;
+typedef enum LxForgeRoof { LX_FORGE_ROOF_NONE, LX_FORGE_ROOF_FLAT, LX_FORGE_ROOF_PARAPET, LX_FORGE_ROOF_GABLE, LX_FORGE_ROOF_COUNT } LxForgeRoof;
+typedef struct LxForgeNode { float x, z; int level; } LxForgeNode;
+typedef struct LxForgeWall { int a, b; float thickness; int paint[2]; } LxForgeWall;   /* paint: each side's material slot + 1 (0 = by itself) */
+typedef struct LxForgeOpening { int wall, kind; float at, width, height, sill; } LxForgeOpening;   /* at: its middle, metres from the wall's a */
+typedef struct LxForgeStairs { int level; float x, z; int turn; float width, length; } LxForgeStairs;   /* their middle; up from `level`, along +x turned 90 degrees `turn` times */
+typedef struct LxForgePlan {
+    LxForgeNode *nodes;       int node_count, node_cap;
+    LxForgeWall *walls;       int wall_count, wall_cap;
+    LxForgeOpening *openings; int opening_count, opening_cap;
+    LxForgeStairs *stairs;    int stair_count, stair_cap;
+    int levels;                   /* storeys */
+    float heights[LX_FORGE_LEVELS];   /* of each one's walls */
+    float thickness;              /* new walls' */
+    float trim_width, skirting, cornice, plinth;   /* round openings; heights inside at the foot and head, outside at the foot (0 = none) */
+    int roof;                     /* LxForgeRoof; Gable needs a rectangle (else it's flat) */
+    bool trims, floors, bars, panes, rails;   /* all trims; floors; window frames; glass; stair rails */
+} LxForgePlan;
 typedef struct LxForgeMesh {
     LxVec3 *points;               /* local space */
     int point_count, point_cap;
@@ -748,6 +771,7 @@ typedef struct LxForgeMesh {
     int material_count;           /* slots in use (1..LX_FORGE_MATERIALS); slot 0 is the Mesh Renderer's material */
     char materials[LX_FORGE_MATERIALS][LX_REF_MAX];
     LxForgeShapeDesc shape;       /* what it was made as */
+    LxForgePlan *plan;            /* a Building's (NULL for anything else) */
     bool modelled;                /* edited since: remaking the shape would lose that work */
     uint32_t uid;                 /* runtime: names its meshes ("forge:<uid>/<slot>"); not saved */
 } LxForgeMesh;
@@ -781,6 +805,14 @@ float lx_forge_get_bevel(const LxForgeMesh *m, LxForgeEdge e);           /* 0 = 
 int lx_forge_bevelled(const LxForgeMesh *m, LxForgeMesh *out);           /* the shape with its bevels cut in; returns how many */
 int lx_forge_apply_bevels(LxForgeMesh *m);                               /* cuts them in for good, as faces of their own */
 int lx_forge_bevel_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, float amount);   /* both at once */
+/* buildings: positions are (x, z) in the object's space. These say what's wrong, or return NULL when it's done */
+const char *lx_forge_add_wall(LxForgeMesh *m, int level, LxVec2 from, LxVec2 to);   /* joins onto walls it meets or crosses */
+const char *lx_forge_add_room(LxForgeMesh *m, int level, LxVec2 from, LxVec2 to);   /* four walls, corner to corner */
+int lx_forge_add_opening(LxForgeMesh *m, int wall, int kind, float at);   /* a LxForgeOpeningKind; -1 if there's no room */
+const char *lx_forge_add_storey(LxForgeMesh *m);
+const char *lx_forge_remove_storey(LxForgeMesh *m, int level);
+const char *lx_forge_add_stairs(LxForgeMesh *m, LxForgeStairs s);
+void lx_forge_build_plan(LxForgeMesh *m);                                /* after changing the plan by hand */
 int lx_forge_insert_edge_loop(LxForgeMesh *m, LxForgeEdge across, float t);   /* a loop cutting this edge (t 0..1 along it) */
 int lx_forge_subdivide_faces(LxForgeMesh *m, const int *faces, int count);
 int lx_forge_subdivide_edges(LxForgeMesh *m, const LxForgeEdge *edges, int count, int cuts);

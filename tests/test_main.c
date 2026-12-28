@@ -1820,12 +1820,14 @@ static LxForgeMesh *forge_new_cube(LxForgeMesh *m) {
     return m;
 }
 static int bevel_rnd(uint32_t *seed, int n) { *seed = *seed * 1664525u + 1013904223u; return (int)((*seed >> 8) % (uint32_t)n); }
-static void forge_free(LxForgeMesh *m) { lx_free(m->points); lx_free(m->corners); lx_free(m->faces); lx_free(m->bevels); memset(m, 0, sizeof *m); }
+static void forge_free(LxForgeMesh *m) { lx_free(m->points); lx_free(m->corners); lx_free(m->faces); lx_free(m->bevels); lx_forge_plan_free(m->plan); memset(m, 0, sizeof *m); }
 static int forge_top_points(const LxForgeMesh *m, float y, int *out) {
     int n = 0;
     for (int i = 0; i < m->point_count; i++) if (NEAR(m->points[i].y, y, 1e-4f)) out[n++] = i;
     return n;
 }
+
+#include "test_buildings.c"
 
 static void test_forge(void) {
     LxForgeMesh m;
@@ -1998,7 +2000,7 @@ static void test_forge(void) {
         int runs = getenv("LUXORA_BEVEL_RUNS") ? atoi(getenv("LUXORA_BEVEL_RUNS")) : 1500, open = 0, inside_out = 0, grew = 0, wild = 0, total = 0;
         for (int run = 0; run < runs; run++) {
             LxForgeShapeDesc d;
-            lx_forge_shape_defaults(&d, (LxForgeShape)(run % 3 ? RND(LX_FORGE_SHAPE_COUNT) : LX_FORGE_CUBE));
+            lx_forge_shape_defaults(&d, (LxForgeShape)(run % 3 ? RND(LX_FORGE_BUILDING) : LX_FORGE_CUBE));
             memset(&m, 0, sizeof m);
             memset(&g, 0, sizeof g);
             lx_forge_make_shape(&m, &d);
@@ -4834,6 +4836,7 @@ int main(void) {
     RUN(test_lightmapper);
     RUN(test_sky);
     RUN(test_terrain);
+    RUN(test_buildings);
     RUN(test_forge);
     RUN(test_cutscene);
     RUN(test_bake_volumes);

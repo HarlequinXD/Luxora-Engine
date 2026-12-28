@@ -178,6 +178,11 @@ static LxMaterial *builtin_material(const char *name) {
     else if (!strcmp(name, "blue")) { m->albedo = lx_v4(0.08f, 0.2f, 0.8f, 1); m->roughness = 0.4f; }
     else if (!strcmp(name, "emissive")) { m->albedo = lx_v4(1, 1, 1, 1); m->emissive = lx_v3(1.0f, 0.75f, 0.45f); m->emissive_strength = 8.0f; }
     else if (!strcmp(name, "concrete")) { m->albedo = lx_v4(0.6f, 0.58f, 0.55f, 1); m->roughness = 0.9f; m->acoustic_absorption = 0.02f; }
+    else if (!strcmp(name, "plaster")) { m->albedo = lx_v4(0.78f, 0.74f, 0.66f, 1); m->roughness = 0.92f; }
+    else if (!strcmp(name, "white")) { m->albedo = lx_v4(0.86f, 0.86f, 0.84f, 1); m->roughness = 0.45f; }
+    else if (!strcmp(name, "wood")) { m->albedo = lx_v4(0.3f, 0.17f, 0.09f, 1); m->roughness = 0.55f; }
+    else if (!strcmp(name, "slate")) { m->albedo = lx_v4(0.12f, 0.13f, 0.15f, 1); m->roughness = 0.75f; }
+    else if (!strcmp(name, "glass")) { m->albedo = lx_v4(0.75f, 0.85f, 0.88f, 0.22f); m->roughness = 0.05f; m->blend_mode = LX_BLEND_GLASS; }
     else if (!strcmp(name, "fabric")) { m->albedo = lx_v4(0.45f, 0.3f, 0.25f, 1); m->roughness = 1.0f; m->acoustic_absorption = 0.6f; }
     return m;
 }

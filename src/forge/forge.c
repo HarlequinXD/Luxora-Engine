@@ -24,6 +24,8 @@ void lx_forge_free_data(LxForgeMesh *m) {
     lx_free(m->corners);
     lx_free(m->faces);
     lx_free(m->bevels);
+    lx_forge_plan_free(m->plan);
+    m->plan = NULL;
     m->points = NULL; m->corners = NULL; m->faces = NULL; m->bevels = NULL;
     m->point_count = m->corner_count = m->face_count = m->bevel_count = 0;
     m->point_cap = m->corner_cap = m->face_cap = m->bevel_cap = 0;
@@ -169,6 +171,7 @@ void lx_forge_copy(LxForgeMesh *dst, const LxForgeMesh *src) {
     dst->bevels = src->bevel_count ? lx_alloc(sizeof(LxForgeBevel) * (size_t)src->bevel_count) : NULL;
     if (src->bevel_count) memcpy(dst->bevels, src->bevels, sizeof(LxForgeBevel) * (size_t)src->bevel_count);
     dst->bevel_cap = src->bevel_count;
+    dst->plan = lx_forge_plan_copy(src->plan);
     dst->point_cap = src->point_count;
     dst->corner_cap = src->corner_count;
     dst->face_cap = src->face_count;
@@ -239,6 +242,8 @@ int lx_forge_triangulate(const LxForgeMesh *m, int f, int *out) {
             for (int j = 0; j < left && !inside; j++) {
                 int q = idx[j];
                 if (q == ia || q == ib || q == ic) continue;
+                /* the same place as a corner (an outline that goes in to a hole and back out): not in the way */
+                if ((p[q].x == p[ia].x && p[q].y == p[ia].y) || (p[q].x == p[ib].x && p[q].y == p[ib].y) || (p[q].x == p[ic].x && p[q].y == p[ic].y)) continue;
                 inside = cross2(p[ia], p[ib], p[q]) >= 0 && cross2(p[ib], p[ic], p[q]) >= 0 && cross2(p[ic], p[ia], p[q]) >= 0;
             }
             if (inside) continue;

@@ -104,6 +104,10 @@ void lx_forge_write(LxStrBuf *sb, const LxForgeMesh *m) {
     lx_sb_printf(sb, "forge.slots = %d\n", m->material_count);
     for (int k = 1; k < m->material_count && k < LX_FORGE_MATERIALS; k++)
         if (m->materials[k][0]) lx_sb_printf(sb, "forge.material%d = %s\n", k, m->materials[k]);
+    if (d->shape == LX_FORGE_BUILDING && m->plan) {
+        lx_forge_plan_write(sb, m->plan);
+        if (!m->modelled) return;   /* its points and faces are made from the plan again */
+    }
     /* short lines: a scene line holds at most 1023 characters */
     for (int i = 0; i < m->point_count; i += 16) {
         lx_sb_printf(sb, "forge.p =");
@@ -131,6 +135,7 @@ void lx_forge_write(LxStrBuf *sb, const LxForgeMesh *m) {
 
 void lx_forge_read(LxForgeMesh *m, const char *field, const char *value) {
     int n = -1;
+    if (lx_forge_plan_read(m, field, value)) return;
     if (!strcmp(field, "shape")) {
         LxForgeShapeDesc *d = &m->shape;
         int sides = 1, modelled = 0;
@@ -289,7 +294,25 @@ static LxMesh *build_slot(const LxForgeMesh *m, int slot, const LxVec3 *fn, cons
     return mesh;
 }
 
+/* a building being worked on inside: drawn (only drawn) without the storeys and ceiling over that one */
+static uint32_t g_inside_uid;
+static int g_inside_level = -1;
+void lx_forge_show_inside(uint32_t uid, int level) {
+    g_inside_uid = level >= 0 ? uid : 0;
+    g_inside_level = level;
+}
+static bool drawn_open(const LxForgeMesh *m) { return g_inside_uid && m->uid == g_inside_uid && m->plan && !m->modelled && m->shape.shape == LX_FORGE_BUILDING; }
+
 static void build(const LxForgeMesh *m, Built *b, bool full) {
+    if (drawn_open(m)) {
+        LxForgeMesh open;
+        memset(&open, 0, sizeof open);
+        lx_forge_build_plan_view(&open, m->plan, LX_FORGE_SHOW_INSIDE, g_inside_level);
+        open.uid = m->uid;
+        build(&open, b, full);
+        lx_forge_free_data(&open);
+        return;
+    }
     if (m->bevel_count) {   /* what's drawn has its bevels cut in */
         LxForgeMesh cut;
         memset(&cut, 0, sizeof cut);
@@ -370,9 +393,11 @@ static void process(LxScene *s, LxEntity e) {
     LxForgeMesh *m = d->forge;
     if (!m->uid) m->uid = g_uid++;
     if (m->material_count < 1) m->material_count = 1;
+    if (m->shape.shape == LX_FORGE_BUILDING && m->plan && !m->modelled && !m->face_count) lx_forge_build_plan(m);   /* just loaded */
     Built *b = built_get(m->uid, s);
     b->seen = true;
     uint64_t h = data_hash(m);
+    if (drawn_open(m)) h = fnv(h, &g_inside_level, sizeof g_inside_level);
     bool rebuild = false, full = false;
     if (!b->built) rebuild = full = true;
     else if (h != b->hash) rebuild = true;   /* quick, while it's being changed */

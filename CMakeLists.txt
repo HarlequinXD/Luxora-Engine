@@ -37,7 +37,7 @@ set(LUXORA_SOURCES
   src/gameui/gameui.c
   src/script/module.c src/script/script_api.c
   src/scene/scene.c src/scene/serialize.c src/scene/behaviours.c src/scene/gameplay.c src/scene/gamekit.c src/scene/sky.c src/terrain/terrain.c
-  src/forge/forge.c src/forge/forge_bevel.c src/forge/forge_shapes.c src/forge/forge_mesh.c
+  src/forge/forge.c src/forge/forge_bevel.c src/forge/forge_plan.c src/forge/forge_shapes.c src/forge/forge_mesh.c
   src/cutscene/cutscene.c
   src/model/fbx.c src/model/model.c src/model/avatar.c src/model/anim.c
   src/model/anim_graph.c src/model/anim_blend.c src/model/anim_ik.c
