@@ -138,7 +138,7 @@ static void convert_selection(const LxForgeMesh *m, int from, int to) {
 }
 
 void ed_forge_set_mode(int mode) {
-    mode = lx_clampi(mode, 0, FM_COUNT - 1);
+    mode = ed_build_picked() ? FM_OBJECT : lx_clampi(mode, 0, FM_COUNT - 1);
     LxForgeMesh *m = mesh();
     if (m) convert_selection(m, g_mode, mode);
     else clear_selection();
@@ -158,7 +158,9 @@ void ed_forge_shape_picker_soon(float x, float y) { g_picker_wanted = true; g_pi
 void ed_forge_frame(void) {
     if (g_picker_wanted) { g_picker_wanted = false; ed_forge_shape_picker(g_picker_at.x, g_picker_at.y); }
     if (!ED.scene) return;
+    ed_build_frame();
     lx_forge_update(ED.scene);
+    if (g_mode != FM_OBJECT && ed_build_picked()) g_mode = FM_OBJECT;   /* its faces are made from its plan: Build mode instead */
     if (ED.selected != F.e) {
         F.e = ED.selected;
         clear_selection();
@@ -881,6 +883,7 @@ static void run_tool(Tool t) {
 bool ed_forge_keys(void) {
     if (ED.play != ED_EDIT || !mesh() || ui_wants_keyboard(ED.ui) || ui_has_modal(ED.ui)) return false;
     if (lx_mouse_down(LX_MOUSE_RIGHT)) return false;   /* flying the camera */
+    if (ed_build_picked()) return ed_build_keys();
     bool ctrl = lx_key_down(LX_KEY_CTRL);
     if (!ctrl)
         for (int k = 0; k < FM_COUNT; k++)
@@ -1412,6 +1415,7 @@ void ed_forge_section(UiNode *sec, LxEntity e) {
     const UiTheme *th = ui_theme(ui);
     LxForgeMesh *m = forge_of(e);
     if (!m) return;
+    if (ed_build_picked()) { ed_build_section(sec, e); return; }
     sec->gap = lx_maxf(sec->gap, 8);
     /* the mode bar */
     UiNode *bar = ui_box(ui, sec, UI_ROW);
@@ -1533,6 +1537,12 @@ static void shape_tile_draw(UiNode *n, UiCtx *ui) {
         ellipse(ui, x + 0.5f * s, y + 0.5f * s, 0.44f * s, 0.26f * s, th_, c, 0, 2 * LX_PI);
         ellipse(ui, x + 0.5f * s, y + 0.47f * s, 0.18f * s, 0.08f * s, th_, c, 0, 2 * LX_PI);
         break;
+    case LX_FORGE_BUILDING: {
+        float p[12] = {0.12f, 0.9f, 0.12f, 0.42f, 0.5f, 0.12f, 0.88f, 0.42f, 0.88f, 0.9f, 0.12f, 0.9f}, d[8] = {0.42f, 0.9f, 0.42f, 0.6f, 0.6f, 0.6f, 0.6f, 0.9f};
+        pline(ui, p, 6, x, y, s, th_, c);
+        pline(ui, d, 4, x, y, s, th_, c);
+        break;
+    }
     default: box_glyph(ui, x, y, s, th_, c); break;
     }
     const char *name = lx_forge_shape_name((LxForgeShape)n->tag);
@@ -1561,7 +1571,7 @@ void ed_forge_shape_picker(float x, float y) {
         b->on_click = shape_pick;
         b->on_draw = shape_tile_draw;
         b->menu_item = true;
-        lx_strcpy(b->tooltip, sizeof b->tooltip, k == LX_FORGE_CUBE ? "The Forge Cube: the place most models start" : "Made where you're looking, standing on the ground");
+        lx_strcpy(b->tooltip, sizeof b->tooltip, k == LX_FORGE_CUBE ? "The Forge Cube: the place most models start" : k == LX_FORGE_BUILDING ? "Walls, doorways, windows, storeys and a roof, all still editable" : "Made where you're looking, standing on the ground");
     }
     UiNode *hint = ui_label(ED.ui, p, "Shapes stand on the ground where they're made. Pick one, then model it in the Lux Forge section of the Inspector.");
     hint->font = UI_FONT_SMALL;

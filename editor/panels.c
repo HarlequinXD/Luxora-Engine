@@ -815,6 +815,11 @@ static void build_entity_inspector(UiNode *body) {
                                                                                              : "The light's size in metres: bigger makes softer baked shadows.");
         }
     }
+    if (d->comps & LX_COMP_FORGE) {   /* first: its tools are what it's picked for */
+        static bool g_open_forge = true;
+        sec = comp_section(body, UI_ICON_CUBE, "Lux Forge", &g_open_forge, LX_COMP_FORGE);
+        ed_forge_section(sec, e);
+    }
     if (d->comps & LX_COMP_MESH) {
         sec = comp_section(body, UI_ICON_MESH, "Mesh Renderer", &g_open_mesh, LX_COMP_MESH);
         UiNode *mesh_slot = asset_field(sec, "Mesh", d->mesh.mesh, sizeof d->mesh.mesh, "mesh");
@@ -1025,11 +1030,6 @@ static void build_entity_inspector(UiNode *body) {
         hint->font = UI_FONT_SMALL;
         hint->fg = t->text_dim;
         hint->wrap = true;
-    }
-    if (d->comps & LX_COMP_FORGE) {
-        static bool g_open_forge = true;
-        sec = comp_section(body, UI_ICON_CUBE, "Lux Forge", &g_open_forge, LX_COMP_FORGE);
-        ed_forge_section(sec, e);
     }
     if (d->comps & LX_COMP_TERRAIN) {
         static bool g_open_terrain = true;

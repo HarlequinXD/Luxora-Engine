@@ -466,5 +466,6 @@ LxEntity lx_spawn_forge(LxScene *s, LxForgeShape shape, const char *name, LxVec3
     lx_entity_set_position(s, e, pos);
     lx_add_forge(s, e, shape);
     lx_add_collider(s, e, LX_COLLIDER_MESH);
+    if (shape == LX_FORGE_BUILDING) lx_strcpy(lx_get_mesh(s, e)->material, LX_REF_MAX, "builtin:concrete");   /* its outside walls */
     return e;
 }

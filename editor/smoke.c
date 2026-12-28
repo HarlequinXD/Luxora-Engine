@@ -1345,6 +1345,37 @@ static void s_snap_grid(void) {
     ED.snap = was;
     ED.snap_move = size;
 }
+static void s_building(void) {
+    LxEntity e = ed_forge_create(LX_FORGE_BUILDING);
+    LxForgeMesh *m = lx_get_forge(ED.scene, e);
+    SMOKE_CHECK(m && m->plan && lx_forge_is_closed(m), "Create > Forge Shape makes a Building");
+    SMOKE_CHECK(!lx_forge_add_storey(m) && m->plan->levels == 2, "it takes another storey");
+    lx_forge_changed(ED.scene, e);
+    ed_mark_changed();
+    ed_commit();
+}
+static int g_building_faces;
+static void s_building_mode(void) {
+    LxForgeMesh *m = lx_get_forge(ED.scene, ED.selected);
+    SMOKE_CHECK(ed_build_editing() && ed_forge_mode() == 0, "a picked Building is in Build mode");
+    ed_forge_set_mode(3);
+    SMOKE_CHECK(ed_forge_mode() == 0, "its faces aren't edited by hand");
+    SMOKE_CHECK(ed_build_test_tool("Window") && ed_build_test_tool("Select"), "the Build tools");
+    g_building_faces = m ? m->face_count : -1;
+    ed_build_test_view(0, true);
+}
+static void s_building_inside(void) {
+    LxForgeMesh *m = lx_get_forge(ED.scene, ED.selected);
+    SMOKE_CHECK(m && m->face_count == g_building_faces, "looking inside takes nothing off the building itself");
+    ED.dirty = true;
+    SMOKE_CHECK(ed_save_scene() && ed_open_scene(ED.scene_ref), "save and open it");
+    ED.dirty = false;
+    LxEntity e = lx_entity_find(ED.scene, "Building");
+    lx_forge_update(ED.scene);
+    m = e ? lx_get_forge(ED.scene, e) : NULL;
+    SMOKE_CHECK(m && m->plan && m->plan->levels == 2 && m->face_count == g_building_faces, "the same building comes back (%d of %d faces)", m ? m->face_count : -1, g_building_faces);
+    if (e) { lx_entity_destroy(ED.scene, e); ed_select(0); ed_mark_changed(); ed_commit(); }
+}
 static void s_forge_stairs(void) {
     ui_close_popups(ED.ui);
     LxEntity e = ed_create("Forge Stairs");
@@ -1496,7 +1527,10 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {358, s_forge_picker, "Lux Forge: the shape picker"},
     {359, s_forge_picker_shot, "Lux Forge: screenshot of the shape picker"},
     {361, s_forge_stairs, "Lux Forge: stairs from the picker"},
-    {363, s_snap_grid, "grid snapping: new objects and Snap to Grid"},
+    {362, s_building, "Lux Forge: a Building"},
+    {364, s_building_mode, "Lux Forge: Build mode"},
+    {366, s_building_inside, "Lux Forge: inside a Building, save and load"},
+    {367, s_snap_grid, "grid snapping: new objects and Snap to Grid"},
 };
 
 

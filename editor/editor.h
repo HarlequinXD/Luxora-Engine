@@ -315,6 +315,17 @@ bool ed_forge_test_tool(const char *name);
 void ed_forge_test_adjust(float distance);
 int ed_forge_test_bevel(int what, float width);
 void ed_forge_demo(int stage);
+/* forge_build.c: Build mode, for a picked Building */
+bool ed_build_picked(void);
+bool ed_build_editing(void);
+void ed_build_frame(void);
+void ed_build_viewport(LxRay ray, bool hot, bool inside);
+void ed_build_draw(UiCtx *ui);
+bool ed_build_keys(void);
+void ed_build_section(UiNode *sec, LxEntity e);
+bool ed_build_test_tool(const char *name);
+void ed_build_test_view(int level, bool inside);
+void ed_build_demo(int what);
 void ed_forge_test_pick_edge_along(LxVec3 dir);
 /* viewport.c: the move / rotate / scale gizmo, for tools that move things other than objects */
 int ed_gizmo_pick(LxVec3 centre, const LxVec3 axes[3]);    /* -1 none, 0..2 an axis, 3 the middle */

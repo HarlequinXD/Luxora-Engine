@@ -377,6 +377,11 @@ static void viewport_frame(UiNode *n) {
         V.pressed_in_view = false;
         return;
     }
+    if (ed_build_editing() && V.axis < 0) {   /* Lux Forge: a Building's walls and openings */
+        ed_build_viewport(mouse_ray(), hot && V.nav == 0 && !lx_key_down(LX_KEY_ALT), inside);
+        V.pressed_in_view = false;
+        return;
+    }
     /* Lux Forge: picking and moving a Forge Mesh's points, edges and faces */
     if (ed_forge_editing() && V.axis < 0) {
         ed_forge_viewport(mouse_ray(), hot && V.nav == 0 && !lx_key_down(LX_KEY_ALT), inside);
@@ -648,6 +653,7 @@ static void viewport_draw(UiNode *n, UiCtx *ui) {
     if (!game) {
         draw_icons(ui);
         if (ed_terrain_tool_active()) ed_terrain_draw(ui);
+        else if (ed_build_editing()) ed_build_draw(ui);
         else if (ed_forge_editing()) ed_forge_draw(ui);
         else draw_gizmo(ui);
         draw_axis_triad(ui, n);
