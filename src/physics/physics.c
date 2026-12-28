@@ -733,14 +733,16 @@ static void gather(LxScene *s, LxPhysicsWorld *w, float dt, bool side_effects) {
             b.layer = d->layer & 31;
         } else {
             const LxCollider *col = &d->collider;
-            b.shape = col->shape;
+            /* a Building is scenery to walk about in: always its own walls, never a box round them, and it stays put */
+            bool building = (d->comps & LX_COMP_FORGE) && d->forge && lx_forge_is_building(d->forge);
+            b.shape = building ? LX_COLLIDER_MESH : col->shape;
             b.q = q;
             b.trigger = col->is_trigger;
             b.friction = lx_clampf(col->friction, 0, 2);
             b.restitution = lx_clampf(col->bounciness, 0, 1);
             b.layer = d->layer & 31;
             b.offset = lx_v3(col->center.x * sc.x, col->center.y * sc.y, col->center.z * sc.z);
-            bool dynamic = (d->comps & LX_COMP_RIGIDBODY) && !d->body.is_kinematic;
+            bool dynamic = (d->comps & LX_COMP_RIGIDBODY) && !d->body.is_kinematic && !building;
             if (b.shape == LX_COLLIDER_MESH && dynamic) {
                 /* moving triangle meshes aren't supported: simulate their bounding box */
                 const LxMesh *mesh = (d->comps & LX_COMP_MESH) ? lx_asset_mesh(d->mesh.mesh) : NULL;
@@ -766,7 +768,7 @@ static void gather(LxScene *s, LxPhysicsWorld *w, float dt, bool side_effects) {
                 break;
             }
             b.c = add(pos, lx_quat_rotate(q, b.offset));
-            if (d->comps & LX_COMP_RIGIDBODY) b.kind = d->body.is_kinematic ? BODY_KINEMATIC : BODY_DYNAMIC;
+            if (d->comps & LX_COMP_RIGIDBODY) b.kind = d->body.is_kinematic || building ? BODY_KINEMATIC : BODY_DYNAMIC;
         }
         set_axes(&b);
         LxPhysState *ps = &d->phys;
@@ -1545,10 +1547,10 @@ static bool char_land(CharCtx *k, LxVec3 at, float top, float bottom, const Body
  * lowered from the top over the edge, everything it touches is walkable. If the ground there is no higher than a
  * slope at the slope limit would be, it's no step at all, only walkable ground getting steeper (where two faces of a
  * terrain meet, the contact's normal can look steeper than either face): STEP_SLOPE */
-static int char_can_step(CharCtx *k, LxVec3 feet, LxVec3 n, const Body *b, float *land) {
+static int char_can_step_at(CharCtx *k, LxVec3 feet, LxVec3 n, const Body *b, float reach, float *land) {
     /* lifted, and pressed a little into it (other contacts this pass may already have pushed the capsule back off) */
     LxVec3 into = lx_v3(-n.x, 0, -n.z);
-    float il = lx_len3(into), reach = k->radius * 0.5f + 0.05f;
+    float il = lx_len3(into);
     LxVec3 over = feet;
     if (il > 1e-4f) over = lx_madd3(feet, into, reach / il);   /* over the edge it would stand on */
     float top = feet.y + k->step_height + 0.01f;
@@ -1574,11 +1576,64 @@ static int char_can_step(CharCtx *k, LxVec3 feet, LxVec3 n, const Body *b, float
     return STEP_UP;
 }
 
+/* the plain case of a step: straight down just past the edge that was met there's ground to stand on, no higher than a
+ * step. A tread is enough however short it is; a slope's face is too steep, a ledge (a skirting board) too narrow */
+static bool char_step_ahead(const CharCtx *k, LxVec3 feet, LxVec3 n, LxVec3 at) {
+    float l = sqrtf(n.x * n.x + n.z * n.z), best = k->step_height;
+    if (l < 1e-3f) return false;
+    LxVec3 from = lx_v3(at.x - n.x / l * 0.055f, feet.y + k->step_height + 0.01f, at.z - n.z / l * 0.055f), down = lx_v3(0, -1, 0), top = down;
+    /* the tread and its edge can be different bodies (parts of one mesh with different materials) */
+    for (int i = 0; i < k->w->nb; i++) {
+        const Body *b = &k->w->bodies[i];
+        if (b->trigger || from.x < b->box.min.x || from.x > b->box.max.x || from.z < b->box.min.z || from.z > b->box.max.z ||
+            b->box.max.y < feet.y || b->box.min.y > from.y || char_own(k, b) || !layers_collide(0, b->layer)) continue;
+        float t = 0;
+        LxVec3 hn = down;
+        bool hit = b->shape == LX_COLLIDER_MESH ? b->mesh >= 0 && ray_mesh(&k->w->meshes[b->mesh], from, down, best, &t, &hn)
+                 : b->shape == LX_COLLIDER_BOX && ray_box(from, down, b, &t, &hn);
+        if (hit && t <= best) { best = t; top = hn; }
+    }
+    return best > 1e-4f && top.y >= k->cos_slope;
+}
+
+/* well over the edge first, which tells a step from a slope best. On stairs with treads shorter than the character is
+ * wide, that far over it's already against the next step's edge, and it looks like no step: so then less far */
+static int char_can_step(CharCtx *k, LxVec3 feet, LxVec3 n, const Body *b, float *land) {
+    const float reach[3] = {k->radius * 0.5f + 0.05f, k->radius * 0.25f + 0.03f, k->radius * 0.1f + 0.015f};
+    for (int i = 0; i < 3; i++) {
+        int st = char_can_step_at(k, feet, n, b, reach[i], land);
+        if (st != STEP_NO) return st;
+    }
+    return STEP_NO;
+}
+
+/* first, up out of the ground it stands on. Gravity has just sunk the feet into it by a frame's fall, and down there the
+ * edge of a step (or of a floor a centimetre higher, in a doorway) is beside the capsule instead of under it: met as
+ * a wall, which pushed it back as fast as it walked */
+static int char_unsink(CharCtx *k, LxVec3 *feet, LxVec3 *motion) {
+    Manifold m;
+    Body cap = char_body(k, *feet);
+    float up = 0;
+    for (int i = 0; i < k->w->nb; i++) {
+        const Body *b = &k->w->bodies[i];
+        if (b->trigger || !aabb_overlap(cap.box, b->box) || char_own(k, b) || !layers_collide(0, b->layer)) continue;
+        collide(k->w, &cap, b, &m);
+        for (int c = 0; c < m.count; c++) {
+            float ny = -m.n[c].y;
+            if (m.sep[c] < 0 && ny >= k->cos_slope && m.p[c].y - feet->y <= k->step_height + 0.02f) up = lx_maxf(up, -m.sep[c] / ny);
+        }
+    }
+    if (up <= 0) return 0;
+    feet->y += up;
+    if (motion->y < 0) motion->y = 0;
+    return LX_CHAR_GROUNDED | CHAR_TOUCH;
+}
+
 /* pushes the capsule out of everything it overlaps; returns flags, slides `motion` along what it hit */
 static int char_resolve(CharCtx *k, LxVec3 *feet, LxVec3 *motion, bool allow_step, bool push_bodies) {
-    int flags = 0;
+    int flags = char_unsink(k, feet, motion);
     Manifold m;
-    for (int iter = 0; iter < 4; iter++) {
+    for (int iter = 0; iter < 6; iter++) {
         Body cap = char_body(k, *feet);
         const LxVec3 feet0 = *feet;   /* where the contacts were found */
         bool any = false;
@@ -1609,6 +1664,15 @@ static int char_resolve(CharCtx *k, LxVec3 *feet, LxVec3 *motion, bool allow_ste
                     n = scl(n, 1.0f / hl);
                     sep *= hl;
                 }
+                if (!walkable && allow_step && n.y > -0.3f && rise > 0.01f && rise <= k->step_height && char_step_ahead(k, *feet, n, m.p[c])) {
+                    /* up over its edge, as far as the capsule's round bottom rolls over it: straight up, so nothing of
+                     * the way forward is lost however slow it is */
+                    if (n.y < 0.2f) { feet->y = lx_maxf(feet->y, m.p[c].y - k->radius * 0.8f); }
+                    else feet->y += -sep / n.y;
+                    flags |= LX_CHAR_GROUNDED | CHAR_TOUCH;
+                    if (motion->y < 0) motion->y = 0;
+                    break;   /* and look again from there */
+                }
                 if (!walkable && allow_step && n.y > -0.3f && rise > 0.01f && rise <= k->step_height) {
                     float land = feet->y;
                     int st = char_can_step(k, feet0, n, b, &land);
@@ -1634,7 +1698,7 @@ static int char_resolve(CharCtx *k, LxVec3 *feet, LxVec3 *motion, bool allow_ste
                         float hl = lx_len3(h);
                         if (hl > 0.05f) { n = scl(h, 1.0f / hl); sep /= lx_maxf(hl, 0.3f); }
                     }
-                    *feet = lx_madd3(*feet, n, -sep);
+                    *feet = lx_madd3(*feet, n, lx_maxf(-sep, 0));   /* only ever away from it: pulled the last millimetre in, a slow walk couldn't leave a wall */
                     flags |= n.y < -0.5f ? LX_CHAR_ABOVE : LX_CHAR_SIDES;
                     float into = dot(*motion, n);
                     if (into < 0) *motion = lx_madd3(*motion, n, -into);

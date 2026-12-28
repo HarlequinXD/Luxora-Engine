@@ -821,6 +821,7 @@ void ed_play(void) {
     if (ED.view_tabs && ED.view_tabs->tab_index == 3) ED.view_tabs->tab_index = 0;   /* the film is watched in the game */
     ED.play_snapshot = lx_scene_serialize(ED.scene);
     ED.play = ED_PLAYING;
+    ed_forge_play();   /* the game has all of a building, whatever part is being worked on */
     lx_fsm_breakpoints_clear();   /* a hit left over from the last run must not pause this one */
     ED.game_view_before_play = ED.game_view;
     ED.game_view = lx_scene_main_camera(ED.scene) != 0; /* play shows the game; Stop restores the previous view */

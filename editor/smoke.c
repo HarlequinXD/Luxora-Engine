@@ -1364,6 +1364,20 @@ static void s_building_mode(void) {
     g_building_faces = m ? m->face_count : -1;
     ed_build_test_view(0, true);
 }
+static int building_triangles(void) {
+    LxMeshRenderer *mr = ED.selected ? lx_get_mesh(ED.scene, ED.selected) : NULL;
+    return mr ? lx_mesh_triangle_count(lx_asset_mesh(mr->mesh)) : -1;
+}
+static void s_building_play(void) {   /* Play while looking inside: the game has the whole building */
+    int open = building_triangles();
+    LxEntity e = ED.selected;
+    ed_play();
+    int all = lx_get_mesh(ED.scene, e) ? lx_mesh_triangle_count(lx_asset_mesh(lx_get_mesh(ED.scene, e)->mesh)) : -1;
+    SMOKE_CHECK(open > 0 && all > open, "Play puts back the storeys taken off to look inside (%d, then %d triangles)", open, all);
+    ed_stop();
+    ed_select(lx_entity_find(ED.scene, "Building"));
+    lx_forge_update(ED.scene);
+}
 static void s_building_inside(void) {
     LxForgeMesh *m = lx_get_forge(ED.scene, ED.selected);
     SMOKE_CHECK(m && m->face_count == g_building_faces, "looking inside takes nothing off the building itself");
@@ -1529,6 +1543,7 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {361, s_forge_stairs, "Lux Forge: stairs from the picker"},
     {362, s_building, "Lux Forge: a Building"},
     {364, s_building_mode, "Lux Forge: Build mode"},
+    {365, s_building_play, "Lux Forge: Play from inside a Building"},
     {366, s_building_inside, "Lux Forge: inside a Building, save and load"},
     {367, s_snap_grid, "grid snapping: new objects and Snap to Grid"},
 };

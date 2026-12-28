@@ -154,6 +154,11 @@ static bool g_picker_wanted;
 static LxVec2 g_picker_at;
 void ed_forge_shape_picker_soon(float x, float y) { g_picker_wanted = true; g_picker_at = lx_v2(x, y); }
 
+void ed_forge_play(void) {
+    lx_forge_show_inside(0, -1);
+    lx_forge_update(ED.scene);
+}
+
 /* once a frame: the Forge Meshes in the scene keep their meshes in step; the selection stays valid */
 void ed_forge_frame(void) {
     if (g_picker_wanted) { g_picker_wanted = false; ed_forge_shape_picker(g_picker_at.x, g_picker_at.y); }
@@ -1186,6 +1191,7 @@ static void shape_kind_changed(UiNode *n) {
     LxVec3 size = g_shape_edit.size;
     lx_forge_shape_defaults(&g_shape_edit, (LxForgeShape)kind);
     if (kind != LX_FORGE_PLANE && size.y > 0) g_shape_edit.size = size;   /* keep the size it had */
+    if (kind == LX_FORGE_BUILDING && !lx_get_collider(ED.scene, ED.selected)) lx_add_collider(ED.scene, ED.selected, LX_COLLIDER_MESH);
     shape_changed(n);
     ED.inspector_dirty = true;
 }

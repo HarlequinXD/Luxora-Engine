@@ -4837,6 +4837,7 @@ int main(void) {
     RUN(test_sky);
     RUN(test_terrain);
     RUN(test_buildings);
+    RUN(test_character_in_building);
     RUN(test_forge);
     RUN(test_cutscene);
     RUN(test_bake_volumes);

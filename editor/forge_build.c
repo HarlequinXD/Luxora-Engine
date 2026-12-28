@@ -266,7 +266,9 @@ static Pick pick_at(const LxForgePlan *p, LxRay r) {
 
 /* ================================================================ dragging */
 static bool try_plan(LxForgeMesh *m, LxForgePlan *next) {
-    const char *why = lx_forge_plan_try(m, next);
+    const char *why = g_sel.kind == SEL_STAIRS ? lx_forge_stairs_blocked(next, g_sel.index) : NULL;
+    if (why) lx_forge_plan_free(next);
+    else why = lx_forge_plan_try(m, next);
     say(why);
     if (!why) changed(false);
     return !why;
@@ -895,6 +897,8 @@ static void picked_card(UiNode *sec, const LxForgePlan *p) {
     } else if (g_sel.kind == SEL_STAIRS) {
         g_stair = p->stairs[g_sel.index];
         UiNode *c = card(sec, "Stairs");
+        const char *shut = lx_forge_stairs_blocked(p, g_sel.index);
+        if (shut) small(c, shut);
         num(c, "Width (m)", &g_stair.width, 0.05f, 0.5f, 10, stairs_changed);
         num(c, "Length (m)", &g_stair.length, 0.05f, 1, 30, stairs_changed);
         UiNode *row = ui_box(ED.ui, c, UI_ROW);
@@ -1034,7 +1038,7 @@ void ed_build_demo(int what) {
         }
     lx_forge_add_storey(m);
     LxForgeStairs s = lx_forge_stairs_default(m->plan, 0);
-    s.x = -2.6f; s.z = -3.4f;
+    s.x = -2.1f; s.z = -3.4f;
     lx_forge_add_stairs(m, s);
     }
     g_entity = e;

@@ -384,6 +384,7 @@ void lx_forge_component_free(LxForgeMesh *m);
 LxForgeMesh *lx_forge_component_ensure(LxScene *s, LxEntity e);   /* empty, no shape made (loading) */
 void lx_forge_copy_component(LxEntityData *dst, const LxEntityData *src);
 LxMesh *lx_forge_mesh_ref(const char *ref);           /* "forge:<uid>/<slot>" */
+bool lx_forge_is_building(const LxForgeMesh *m);   /* still made from its plan */
 void lx_forge_write(struct LxStrBuf *sb, const LxForgeMesh *m);
 void lx_forge_read(LxForgeMesh *m, const char *field, const char *value);   /* a "forge.<field> = value" line */
 void lx_forge_shutdown(void);

@@ -922,6 +922,8 @@ static void build_entity_inspector(UiNode *body) {
         UiNode *dd = ui_dropdown(ui, row, (int *)&d->collider.shape, COLLIDER_SHAPES, 4);
         dd->grow = 1;
         dd->on_change = structural_changed;
+        bool building = ed_build_picked();   /* safeguard: always its own walls, so its doorways are open */
+        if (building) { d->collider.shape = LX_COLLIDER_MESH; dd->disabled = true; lx_strcpy(dd->tooltip, sizeof dd->tooltip, "A Building always collides as its own walls, so its doorways can be walked through"); }
         ed_vec3_row(sec, "Center", &d->collider.center.x, 0.02f, ed_field_changed);
         switch (d->collider.shape) {
         case LX_COLLIDER_BOX: ed_vec3_row(sec, "Size", &d->collider.size.x, 0.02f, ed_field_changed); break;

@@ -37,6 +37,7 @@ void lx_forge_plan_remove_stairs(LxForgePlan *p, int i);
 bool lx_forge_plan_fit(const LxForgePlan *p, int self, LxForgeOpening *o);
 bool lx_forge_opening_rect(const LxForgePlan *p, int i, float *lo, float *hi, float *y0, float *y1);
 LxForgeOpening lx_forge_opening_default(int kind);
+const char *lx_forge_stairs_blocked(const LxForgePlan *p, int i);
 LxForgeStairs lx_forge_stairs_default(const LxForgePlan *p, int level);
 const char *lx_forge_opening_name(int kind);
 bool lx_forge_opening_is_window(int kind);

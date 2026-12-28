@@ -302,6 +302,7 @@ bool ed_forge_editing(void);              /* a Forge Mesh is picked and its poin
 int ed_forge_mode(void);                  /* 0 Object, 1 Vertex, 2 Edge, 3 Face */
 void ed_forge_set_mode(int mode);
 void ed_forge_frame(void);
+void ed_forge_play(void);
 void ed_forge_viewport(LxRay ray, bool hot, bool inside);
 void ed_forge_draw(UiCtx *ui);
 bool ed_forge_keys(void);                 /* true: Lux Forge used the key */

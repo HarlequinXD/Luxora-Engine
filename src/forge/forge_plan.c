@@ -19,6 +19,7 @@
 #define FLOOR_UP 0.02f        /* the ground floor's surface over the ground */
 #define MIN_ANGLE 0.42f       /* sine of the sharpest corner two walls may make (25 degrees) */
 #define ARC 12
+#define LANDING 0.75f         /* clear floor before and after stairs */
 
 /* ================================================================ 2D */
 static LxVec2 v2(float x, float y) { LxVec2 r = {x, y}; return r; }
@@ -337,6 +338,12 @@ static int outline(const Lay *l, int e0, float off, LxVec2 *out, bool *done) {
 static bool alongside(const LxVec2 *a, const LxVec2 *b, int n) {
     for (int i = 0; i < n; i++)
         if (dot(sub(a[(i + 1) % n], a[i]), sub(b[(i + 1) % n], b[i])) <= 1e-5f) return false;
+    for (int i = 0; i < n; i++)   /* nor run into itself across a narrow gap */
+        for (int k = i + 2; k < n; k++) {
+            float t, u;
+            if (i == 0 && k == n - 1) continue;
+            if (seg_cross(b[i], b[i + 1], b[k], b[(k + 1) % n], &t, &u)) return false;
+        }
     return true;
 }
 #define LOOP_MAX(l) (sizeof(LxVec2) * (size_t)((l)->ends * 2 + 4))
@@ -526,9 +533,26 @@ static const char *stairs_problem(const Lay *l, int i) {
     }
     return NULL;
 }
+/* room to get on at the bottom and off at the top. Asked when stairs are put somewhere; walls may still close them in */
+const char *lx_forge_stairs_blocked(const LxForgePlan *p, int i) {
+    for (int top = 0; top < 2; top++) {
+        LxForgeStairs s = p->stairs[i];
+        LxVec2 q[4], d;
+        stairs_quad(&s, 0, q, &d);
+        float by = (s.length + LANDING) * (top ? 0.5f : -0.5f);
+        s.x += d.x * by;
+        s.z -= d.y * by;
+        s.length = LANDING;
+        stairs_quad(&s, 0, q, NULL);
+        for (int w = 0; w < p->wall_count; w++)
+            if (lx_forge_wall_level(p, w) == s.level + top && stairs_to_wall(p, q, w) < -0.002f)
+                return top ? "There's a wall at the top of the stairs: leave room to step off" : "There's a wall at the foot of the stairs: leave room to get on";
+    }
+    return NULL;
+}
 LxForgeStairs lx_forge_stairs_default(const LxForgePlan *p, int level) {
     LxForgeStairs s = {level, 0, 0, 0, 1.0f, 0};
-    s.length = roundf((p->heights[lx_clampi(level, 0, LX_FORGE_LEVELS - 1)] + SLAB) * 1.2f * 10) / 10;
+    s.length = roundf((ceilf((p->heights[lx_clampi(level, 0, LX_FORGE_LEVELS - 1)] + SLAB) / 0.185f) - 1) * 0.25f * 10) / 10;   /* treads a foot fits on */
     return s;
 }
 
@@ -1266,6 +1290,8 @@ const char *lx_forge_add_stairs(LxForgeMesh *m, LxForgeStairs s) {
     if (!m->plan) return "Draw some walls first";
     LxForgePlan *p = lx_forge_plan_copy(m->plan);
     LX_VEC_PUSH(p->stairs, p->stair_count, p->stair_cap, s);
+    const char *why = lx_forge_stairs_blocked(p, p->stair_count - 1);
+    if (why) { lx_forge_plan_free(p); return why; }
     return settle(m, p, false);
 }
 

@@ -96,6 +96,8 @@ LxForgeMesh *lx_get_forge(LxScene *s, LxEntity e) {
     return d && (d->comps & LX_COMP_FORGE) ? d->forge : NULL;
 }
 
+bool lx_forge_is_building(const LxForgeMesh *m) { return m->plan && !m->modelled && m->shape.shape == LX_FORGE_BUILDING; }
+
 /* ================================================================ saving */
 void lx_forge_write(LxStrBuf *sb, const LxForgeMesh *m) {
     const LxForgeShapeDesc *d = &m->shape;
@@ -377,10 +379,11 @@ static void sync_parts(LxScene *s, LxEntity e, Built *b) {
         p->mesh.cast_shadows = d->mesh.cast_shadows;
         p->mesh.static_geometry = d->mesh.static_geometry;
         /* it collides when its object has a mesh collider */
-        bool wants = (d->comps & LX_COMP_COLLIDER) && d->collider.shape == LX_COLLIDER_MESH;
+        bool wants = (d->comps & LX_COMP_COLLIDER) && (d->collider.shape == LX_COLLIDER_MESH || lx_forge_is_building(m));
         if (wants) {
             LxCollider c = d->collider;
             c.center = lx_v3(0, 0, 0);
+            c.shape = LX_COLLIDER_MESH;
             p->collider = c;
             p->comps |= LX_COMP_COLLIDER;
         } else p->comps &= ~(uint32_t)LX_COMP_COLLIDER;
