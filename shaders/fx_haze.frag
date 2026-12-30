@@ -21,7 +21,7 @@ void main() {
         vec3 p = v_world / max(v_m.z, 0.05) * 1.6;
         float t = P(0).x;
         vec2 n = vec2(fx_noise(p + vec3(0.0, -t * 1.7, t * 0.2)).b, fx_noise(p.zyx + vec3(7.0, -t * 1.9, 3.0)).b) - 0.5;
-        off = n * b * b * a * screen * (0.10 + 0.25 * P(17).z);
+        off = n * b * b * a * screen * (0.30 + 0.60 * P(17).z);
     }
     if (dot(off, off) < 1e-9) discard;
     off.x *= aspect;

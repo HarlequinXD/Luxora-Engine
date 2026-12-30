@@ -2,6 +2,7 @@
 #include "editor.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ======================================================================
@@ -29,7 +30,7 @@ static LxScene *stage(void) {
     l->contribute_gi = false;
     lx_entity_set_euler(s, sun, lx_v3(-42, 145, 0));
     LxEntity floor = lx_spawn_primitive(s, LX_PRIM_PLANE, "Floor", lx_v3(0, 0, 0));
-    lx_entity_set_scale(s, floor, lx_v3(60, 1, 60));
+    lx_entity_set_scale(s, floor, lx_v3(900, 1, 900));
     LxMaterial *fm = lx_asset_material("builtin:fxfloor");
     fm->albedo = lx_v4(0.085f, 0.082f, 0.080f, 1);
     fm->roughness = 0.62f;
@@ -289,6 +290,8 @@ static void k_tile(UiNode *n) {
 static void k_tile2(UiNode *n) { k_tile(n); k_use(n); }
 static void k_tile_frame(UiNode *n) {
     if (!K.grid) return;
+    static bool scrolled;
+    if (!scrolled && K.grid->scroll_max > 0 && getenv("LUXORA_FX_SCROLL")) { scrolled = true; K.grid->scroll_pos = (float)atof(getenv("LUXORA_FX_SCROLL")); }   /* screenshots */
     UiNode *img = n->first;
     if (n->y + n->ch < K.grid->y || n->y > K.grid->y + K.grid->ch) return;   /* scrolled out of sight: no picture needed */
     uint32_t t = pic_get((int)n->tag);
