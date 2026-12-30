@@ -596,6 +596,15 @@ void ui_draw_icon(UiCtx *ui, UiIcon icon, float x, float y, float s, uint32_t c)
             ui_draw_triangle(ui, P(a, 0.34f), P(a + 0.2f, 0.14f), P(a + 0.11f, 0.34f), c);
         }
         break;
+    case UI_ICON_PARTICLES:   /* a burst of dots, flying out and up */
+        ui_draw_circle(ui, x + s * 0.5f, y + s * 0.80f, s * 0.13f, c, 14);
+        ui_draw_circle(ui, x + s * 0.27f, y + s * 0.55f, s * 0.10f, c, 12);
+        ui_draw_circle(ui, x + s * 0.70f, y + s * 0.50f, s * 0.11f, c, 12);
+        ui_draw_circle(ui, x + s * 0.46f, y + s * 0.33f, s * 0.085f, c2, 12);
+        ui_draw_circle(ui, x + s * 0.14f, y + s * 0.26f, s * 0.06f, c2, 10);
+        ui_draw_circle(ui, x + s * 0.83f, y + s * 0.20f, s * 0.07f, c2, 10);
+        ui_draw_circle(ui, x + s * 0.56f, y + s * 0.09f, s * 0.05f, c2, 10);
+        break;
     case UI_ICON_KEY:   /* an animation key */
         ui_draw_triangle(ui, P(0.12f, 0.5f), P(0.5f, 0.12f), P(0.88f, 0.5f), c);
         ui_draw_triangle(ui, P(0.12f, 0.5f), P(0.88f, 0.5f), P(0.5f, 0.88f), c2);

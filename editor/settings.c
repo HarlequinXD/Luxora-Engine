@@ -142,6 +142,7 @@ static void build_graphics(UiNode *b) {
     UiNode *q = row_drop(s, "Preset", &g->quality_preset, QUALITY, 4);
     q->on_change = preset_changed;
     row_slider(s, "Render Scale", &g->render_scale, 0.25f, 2.0f);
+    row_drop(s, "Particle Quality", &g->particle_quality, QUALITY, 4);
     note(s, UI_ICON_INFO, "The preset sets every section below at once; Render Scale is the resolution the 3D view is drawn at.");
     s = ed_section(b, UI_ICON_MONITOR, "Display", &g_dummy_open, NULL);
     row_bool(s, "V-Sync", &g->vsync);

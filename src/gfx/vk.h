@@ -103,6 +103,7 @@
     X(vkCmdCopyBufferToImage)          \
     X(vkCmdClearColorImage)            \
     X(vkCmdCopyImageToBuffer)          \
+    X(vkCmdCopyImage)                  \
     X(vkCmdBlitImage)
 
 #define LX_VK_DECLARE(name) extern PFN_##name name;

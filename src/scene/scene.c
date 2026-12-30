@@ -103,6 +103,7 @@ void lx_scene_destroy(LxScene *s) {
         d->forge = NULL;
         lx_cutscene_free(d->cutscene);
         d->cutscene = NULL;
+        lx_particles_free(d);
     }
     lx_terrain_scene_destroyed(s);
     for (int i = 1; i < s->count; i++)
@@ -199,6 +200,7 @@ void lx_entity_destroy(LxScene *s, LxEntity e) {
     d->forge = NULL;
     lx_cutscene_free(d->cutscene);
     d->cutscene = NULL;
+    lx_particles_free(d);
     if (d->audio_voice >= 0) lx_audio_stop(s, e);
     if (d->crowd_sim) { lx_crowd_destroy(d->crowd_sim); d->crowd_sim = NULL; }   /* the slot is freed, not cleared: scene_destroy would free it again */
     if ((d->comps & LX_COMP_MESH) && d->mesh.static_geometry) s->static_version++;
@@ -238,6 +240,7 @@ static void copy_components(LxEntityData *dst, const LxEntityData *src) {
         *dst->terrain = *src->terrain;
     }
     lx_cutscene_copy_component(dst, src);
+    lx_particles_copy_component(dst, src);
     lx_forge_copy_component(dst, src);   /* and a Forge Mesh, with its own copy of the points and faces */
     memcpy(dst->tag, src->tag, sizeof dst->tag);
     memcpy(dst->prefab, src->prefab, sizeof dst->prefab);
@@ -700,6 +703,7 @@ void lx_remove_component(LxScene *s, LxEntity e, LxComponentBits c) {
         lx_cutscene_free(d->cutscene);
         d->cutscene = NULL;
     }
+    if (c & LX_COMP_PARTICLES) lx_particles_free(d);
     d->comps &= ~(uint32_t)c;
     if (c & (LX_COMP_ANIMATOR | LX_COMP_MESH)) lx_anim_free_entity(d);
     if (c & LX_COMP_STATE_GRAPH) lx_fsm_entity_free(d);

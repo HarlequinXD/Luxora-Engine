@@ -334,6 +334,7 @@ typedef enum LxComponentBits {
     LX_COMP_TERRAIN = 1 << 14,
     LX_COMP_FORGE = 1 << 15,    /* Lux Forge: a mesh modelled in the scene */
     LX_COMP_CUTSCENE = 1 << 16, /* a film: camera shots, moving objects, animation, sound and subtitles on a timeline */
+    LX_COMP_PARTICLES = 1 << 17, /* fire, smoke, liquid, sparks, magic: layers of particles moved by the graphics card */
 } LxComponentBits;
 
 typedef struct LxCamera {
@@ -983,6 +984,113 @@ void lx_cutscene_bars(float screen_aspect, float film_aspect, float amount, bool
 float lx_lens_to_fov(float mm);                          /* vertical degrees */
 float lx_fov_to_lens(float fov_deg);
 
+/* ===================================================================
+ *  Particle Systems (src/fx): fire, smoke, explosions, blood, water, spells, lights.
+ *  An effect is a stack of up to LX_PARTICLE_LAYERS layers (flames + smoke + embers...). Nothing is simulated or
+ *  stored per particle: the graphics card works out where each one is from its number and the time, so an effect
+ *  costs the CPU next to nothing, looks the same every time and can be paused or played at any speed.
+ * =================================================================== */
+#define LX_PARTICLE_LAYERS 8
+#define LX_PARTICLE_MAX 16384   /* particles per layer */
+typedef enum LxParticleLook {
+    LX_LOOK_GLOW,      /* a soft point of light */
+    LX_LOOK_SPARK,     /* a hot streak along its flight */
+    LX_LOOK_FLAME,     /* fire: overlapping heat melts together into licking tongues */
+    LX_LOOK_SMOKE,     /* smoke, dust, steam, clouds: lit by the scene */
+    LX_LOOK_LIQUID,    /* water, blood, slime: drops melt together into one shiny 3D surface */
+    LX_LOOK_DEBRIS,    /* tumbling solid chunks */
+    LX_LOOK_SHAPE,     /* a drawn shape (LxParticleShape) */
+    LX_LOOK_BOLT,      /* lightning and beams */
+    LX_LOOK_HAZE,      /* bends the view behind it: heat, shock waves */
+    LX_LOOK_COUNT
+} LxParticleLook;
+typedef enum LxParticleShape {
+    LX_PSHAPE_STAR, LX_PSHAPE_RING, LX_PSHAPE_RUNE, LX_PSHAPE_SNOWFLAKE, LX_PSHAPE_LEAF, LX_PSHAPE_HEART, LX_PSHAPE_BUBBLE,
+    LX_PSHAPE_PLUS, LX_PSHAPE_SQUARE, LX_PSHAPE_VORTEX, LX_PSHAPE_FEATHER, LX_PSHAPE_CRESCENT, LX_PSHAPE_COUNT
+} LxParticleShape;
+typedef enum LxParticleArea { LX_AREA_POINT, LX_AREA_DISC, LX_AREA_SPHERE, LX_AREA_BOX, LX_AREA_RING, LX_AREA_COUNT } LxParticleArea;
+typedef enum LxParticlePath { LX_PATH_NONE, LX_PATH_CIRCLE, LX_PATH_SPIRAL, LX_PATH_FIGURE8, LX_PATH_WANDER, LX_PATH_COUNT } LxParticlePath;
+typedef enum LxParticleFloor { LX_FLOOR_NONE, LX_FLOOR_BOUNCE, LX_FLOOR_SPLAT, LX_FLOOR_VANISH, LX_FLOOR_COUNT } LxParticleFloor;
+typedef enum LxParticleFacing { LX_FACE_CAMERA, LX_FACE_FLAT, LX_FACE_UPRIGHT, LX_FACE_TUMBLE, LX_FACE_COUNT } LxParticleFacing;
+typedef enum LxParticleFrom { LX_FROM_SOURCE, LX_FROM_TRAIL, LX_FROM_END, LX_FROM_COUNT } LxParticleFrom;
+
+typedef struct LxParticleLayer {
+    char name[32];
+    bool on;
+    int look, shape;            /* LxParticleLook; LxParticleShape for LX_LOOK_SHAPE */
+    /* when they appear */
+    bool burst;                 /* all at once, instead of a steady stream */
+    float rate;                 /* stream: new particles per second */
+    float count;                /* burst: how many */
+    float every;                /* burst: again every so many seconds (0 = once) */
+    float delay;                /* seconds before the layer starts */
+    float lasts;                /* stream: stops after so long (0 = never); burst: spread over so long */
+    float life, life_vary;      /* seconds; vary 0..1 */
+    int from, from_layer;       /* LxParticleFrom: this layer's own place, or another layer's particles */
+    /* where they appear */
+    int area;
+    LxVec3 area_size;           /* radius (x) or half size, metres */
+    bool shell;                 /* only on the area's surface */
+    LxVec3 offset;
+    int path;                   /* the source travels: twirling lights, spirals */
+    float path_radius, path_speed, path_height;   /* metres, turns per second, metres climbed per life */
+    int path_arms;
+    bool local;                 /* they move with the object instead of staying behind */
+    /* how they move */
+    LxVec3 direction;
+    float speed, speed_vary, spread, outward;     /* m/s, 0..1, degrees, 0..1 away from the middle */
+    float gravity;              /* m/s2 down; negative rises */
+    float drag, wind;
+    float turbulence, turbulence_size, turbulence_speed;
+    float swirl;                /* turns per second around the middle */
+    float pull;                 /* how far out they end up: 1 = unchanged, 0 = gathered into the middle, 2 = twice as far */
+    int floor;
+    float bounce;
+    /* how they look */
+    float size, size_end, size_vary, stretch, spin;   /* metres, metres, 0..1, seconds of flight, turns per second */
+    int facing;
+    LxVec3 color, color_mid, color_end;
+    float brightness, opacity, fade_in, fade_out;     /* fades: a part of the life, 0..1 */
+    float twinkle, detail, inner_glow;
+} LxParticleLayer;
+
+typedef struct LxParticles {
+    char preset[48];            /* where it started from */
+    bool play_on_start;
+    float repeat;               /* the whole effect again every so many seconds (0 = plays through once) */
+    /* over every layer */
+    float size, amount, speed, brightness;   /* 1 = as designed */
+    LxVec3 tint;
+    /* the light it throws on the world around it */
+    bool light_on, light_shadows;
+    LxVec3 light_color;
+    float light_intensity, light_range, light_flicker, light_height;
+    float light_life;           /* 0 = as long as it plays; else a flash that dies away in so many seconds */
+    int count;
+    LxParticleLayer layers[LX_PARTICLE_LAYERS];
+    /* running */
+    bool playing;
+    float time, stop_time;      /* seconds since it started; when it was told to stop (< 0 = it wasn't) */
+    bool remove_when_done, extra_layer;
+} LxParticles;
+
+LxParticles *lx_add_particles(LxScene *s, LxEntity e, const char *preset);   /* NULL = "Campfire" */
+LxParticles *lx_get_particles(LxScene *s, LxEntity e);
+bool lx_particles_use_preset(LxParticles *p, const char *preset);            /* replaces its layers; false = no such preset */
+void lx_particles_play(LxScene *s, LxEntity e);                              /* from the start */
+void lx_particles_stop(LxScene *s, LxEntity e, bool at_once);                /* no new ones appear; at_once: the living vanish too */
+bool lx_particles_playing(LxScene *s, LxEntity e);                           /* anything still to see */
+float lx_particles_length(const LxParticles *p);                             /* seconds until it's over, 0 = it runs on */
+/* a one-off effect at a place in the world; it removes itself when it's over (an endless one stays until it's destroyed) */
+LxEntity lx_spawn_effect(LxScene *s, const char *preset, LxVec3 position, float size);
+int lx_particle_preset_count(void);
+const char *lx_particle_preset_name(int index);
+const char *lx_particle_preset_group(int index);
+const char *lx_particle_preset_about(int index);
+int lx_particle_add_layer(LxParticles *p, LxParticleLook look);              /* a sensible new layer; its index, -1 = full */
+void lx_particle_remove_layer(LxParticles *p, int index);
+void lx_particle_layer_defaults(LxParticleLayer *l, LxParticleLook look);
+
 LxEntity lx_spawn_primitive(LxScene *s, LxPrimitive p, const char *name, LxVec3 pos);
 LxEntity lx_scene_main_camera(const LxScene *s);
 LxEntity lx_scene_listener(const LxScene *s);
@@ -1566,6 +1674,7 @@ typedef enum LxGrainStyle {
 } LxGrainStyle;
 typedef struct LxGraphicsSettings {
     float render_scale;         /* 0.5 .. 2.0 */
+    int particle_quality;       /* 0 low (phones) .. 3 ultra: how finely fire, smoke and liquid are drawn */
     int shadow_resolution;      /* per cascade */
     int shadow_cascades;        /* 1..4 */
     float shadow_distance;
@@ -1617,6 +1726,7 @@ typedef struct LxRenderStats {
     int gi_rays_traced;
     float gi_ms, cull_ms, frame_ms;
     int probes_active, probe_faces_rendered;
+    int particles;              /* particle slots drawn this frame */
     int local_shadows;          /* point / spot lights drawn with shadows this frame */
 } LxRenderStats;
 

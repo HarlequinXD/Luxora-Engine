@@ -210,6 +210,19 @@ int main(int argc, char **argv) {
     if (ED.has_project && getenv("LUXORA_SHOW_LIGHTING") && ED.inspector_tabs) ED.inspector_tabs->tab_index = 1;   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_FORGE_BUILDING")) ed_build_demo(atoi(getenv("LUXORA_FORGE_BUILDING")));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_SETTINGS")) ed_project_settings(atoi(getenv("LUXORA_SETTINGS")));   /* screenshots */
+    if (ED.has_project && ED.scene && getenv("LUXORA_FX")) {   /* screenshots: "<preset>[,pick]" */
+        char fx[64];
+        lx_strcpy(fx, sizeof fx, getenv("LUXORA_FX"));
+        char *pick = strchr(fx, ',');
+        if (pick) *pick++ = 0;
+        LxEntity e = ed_create("Particle System");
+        lx_particles_use_preset(lx_get_particles(ED.scene, e), fx);
+        if (getenv("LUXORA_FX_AT")) { LxVec3 at = {0, 0, 0}; sscanf(getenv("LUXORA_FX_AT"), "%f,%f,%f", &at.x, &at.y, &at.z); lx_entity_set_position(ED.scene, e, at); }
+        if (getenv("LUXORA_FX_CAM")) sscanf(getenv("LUXORA_FX_CAM"), "%f,%f,%f,%f,%f", &ED.cam_pos.x, &ED.cam_pos.y, &ED.cam_pos.z, &ED.cam_yaw, &ED.cam_pitch);
+        if (pick && !strcmp(pick, "pick")) ed_particles_pick(e);
+        if (pick && !strcmp(pick, "open")) ed_particles_open_layer(0);
+    }
+    if (ED.has_project && ED.scene && getenv("LUXORA_FX_SHEET")) ed_particles_sheet(getenv("LUXORA_FX_SHEET"));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_FORGE_BEVEL")) ed_forge_demo(atoi(getenv("LUXORA_FORGE_BEVEL")));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_CUTSCENE")) {   /* screenshots: a sample film in the Cutscene workspace; "<mode 0..2>[,<seconds>]" */
         extern void ed_cutscene_demo(void);
@@ -257,6 +270,7 @@ int main(int argc, char **argv) {
         if (lx_renderer_begin_frame()) {
             ED.in_frame = true;
             if (ED.mode == ED_MODE_EDITOR) ed_render();
+            ed_particles_render();
             ed_previews_render();   /* asset thumbnails, after the real views */
             ed_chrome_frame_before_ui();
             ui_frame(ED.ui, ED.dt, lx_v4(0.1f, 0.1f, 0.11f, 1));

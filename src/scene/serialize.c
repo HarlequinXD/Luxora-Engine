@@ -157,6 +157,7 @@ static void write_entity(LxStrBuf *sb, const LxScene *s, LxEntity e, int id_of_p
     }
     if ((d->comps & LX_COMP_FORGE) && d->forge) lx_forge_write(sb, d->forge);
     if ((d->comps & LX_COMP_CUTSCENE) && d->cutscene) lx_cutscene_write(sb, d->cutscene);
+    if ((d->comps & LX_COMP_PARTICLES) && d->fx) lx_particles_write(sb, d->fx);
     for (LxEntity c = d->first_child; c; c = lx_entity_next_sibling(s, c)) write_entity(sb, s, c, id, next_id, false);
 }
 
@@ -516,6 +517,12 @@ static LxEntity deserialize_into(LxScene *s, const char *text, LxEntity attach) 
         } else if (!strncmp(k, "cut.", 4)) {
             LxCutscene *cs = lx_add_cutscene(s, cur_e);
             if (cs) lx_cutscene_read(cs, k + 4, v);
+        } else if (!strncmp(k, "fx.", 3)) {
+            LxEntityData *pd = lx_entity_data(s, cur_e);
+            bool fresh = pd && !(pd->comps & LX_COMP_PARTICLES);
+            LxParticles *fx = lx_add_particles(s, cur_e, NULL);
+            if (fx && fresh) fx->count = 0;   /* the file's own layers, not the starting ones */
+            if (fx) lx_particles_read(fx, k + 3, v);
         } else if (!strncmp(k, "volume.", 7)) {
             const char *f = k + 7;
             LxBakeVolume *bv = lx_add_bake_volume(s, cur_e);

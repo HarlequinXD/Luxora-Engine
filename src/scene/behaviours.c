@@ -213,7 +213,7 @@ static void late_update(LxScene *s, float dt) {
 
 void lx_scene_simulate(LxScene *s, float real_dt) {
     float dt = lx_gameplay_scale_dt(real_dt);   /* time scale: pause, slow motion */
-    if (!s->simulating) { lx_scene_animation_begin(s); lx_fsm_globals_reset_values(); }
+    if (!s->simulating) { lx_particles_scene_start(s, true); lx_scene_animation_begin(s); lx_fsm_globals_reset_values(); }
     s->simulating = true;
     s->last_dt = dt;
     s->in_update = true;
@@ -271,6 +271,7 @@ void lx_scene_simulate(LxScene *s, float real_dt) {
     lx_physics_simulate(s, dt);
     late_update(s, dt);
     lx_cutscene_update(s, dt, real_dt);   /* last: a film has the final say over what it moves */
+    lx_particles_update(s, dt);
     s->in_update = false;
     lx_gameplay_end_frame(s);
     lx_scene_update_transforms(s);
@@ -296,5 +297,6 @@ void lx_scene_stop_simulation(LxScene *s) {
     s->sky.raining = false;
     lx_scene_animation_begin(s);
     lx_time_set_scale(1.0f);
+    lx_particles_scene_start(s, false);
     s->simulating = false;
 }

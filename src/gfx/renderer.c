@@ -59,6 +59,10 @@ struct LxRenderTarget {
     int sw, sh;                     /* half-res size */
     VkDescriptorSet hdr_set, ssr_trace_set, ssr_comp_set;
     uint32_t ui_tex;
+    /* particles (fx_gpu.h): fire and smoke, liquid, and a copy of the picture to look through */
+    GpuImage fx_soft[2], fx_liquid[2], fx_behind;
+    int fx_sw, fx_sh, fx_lw, fx_lh, fx_quality;
+    VkDescriptorSet fx_set;
     /* after the main pass: ambient light (what AO darkens), occlusion and sun shafts (half res), bloom levels */
     GpuImage gamb, ao, rays, bloom[BLOOM_LEVELS];
     int bw[BLOOM_LEVELS], bh[BLOOM_LEVELS], bloom_n;
@@ -481,6 +485,8 @@ typedef struct PipeDesc {
     VkFormat color, depth;
     bool depth_test, depth_write, blend, depth_bias;
     bool additive;           /* ONE + ONE (signed: the SSR composite subtracts too) */
+    bool sum;                /* ONE + ONE, alpha too */
+    VkFormat second;         /* the second picture's format, when it isn't the main pass's normals */
     bool premul;             /* ONE + ONE_MINUS_SRC_ALPHA: premultiplied see-through (alpha 0 = adds light) */
     int color_count;         /* 4 = main-pass MRT (colour, normal, reflection weight, ambient light) */
     VkCompareOp compare;
@@ -555,7 +561,11 @@ static VkPipeline pipeline_create(const PipeDesc *d) {
     VkPipelineColorBlendAttachmentState cb;
     memset(&cb, 0, sizeof cb);
     cb.colorWriteMask = 0xf;
-    if (d->additive) {
+    if (d->sum) {
+        cb.blendEnable = VK_TRUE;
+        cb.srcColorBlendFactor = cb.dstColorBlendFactor = cb.srcAlphaBlendFactor = cb.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cb.colorBlendOp = cb.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (d->additive) {
         cb.blendEnable = VK_TRUE;
         cb.srcColorBlendFactor = cb.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
         cb.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
@@ -578,7 +588,7 @@ static VkPipeline pipeline_create(const PipeDesc *d) {
         cb.alphaBlendOp = VK_BLEND_OP_ADD;
     }
     uint32_t ncolor = d->color ? (d->color_count > 1 ? (uint32_t)d->color_count : 1u) : 0u;
-    VkFormat formats[4] = {d->color, R.gnormal_format, R.gspec_format, R.gamb_format};
+    VkFormat formats[4] = {d->color, d->second ? d->second : R.gnormal_format, R.gspec_format, R.gamb_format};
     cbs_arr[0] = cb;
     /* every attachment must use identical blend state (no independentBlend requirement) */
     for (uint32_t i = 1; i < ncolor; i++) cbs_arr[i] = cb;
@@ -1699,21 +1709,21 @@ static void create_static_resources(void) {
     VkShaderStageFlags vf = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutBinding sb[16] = {
         {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, vf, NULL},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
-        {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL},
+        {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, vf, NULL}};
     R.scene_layout = set_layout(sb, 16);
     VkDescriptorSetLayoutBinding mb[MAT_TEXTURES + 2];   /* + a terrain's layer arrays (placeholders for other materials) */
     for (uint32_t i = 0; i < MAT_TEXTURES + 2; i++) mb[i] = (VkDescriptorSetLayoutBinding){i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
@@ -1948,6 +1958,8 @@ static void create_swap_pipelines(void) {
 /* ------------------------------------------------------------------ public: lifetime */
 static void gg_init(void);
 static void gg_free(void);
+static void fx_init(void);
+static void fx_free(void);
 bool lx_renderer_init(void) {
     if (R.ready) return true;
     LxGraphicsSettings keep = R.settings;
@@ -1964,6 +1976,7 @@ bool lx_renderer_init(void) {
     create_static_resources();
     create_swap_pipelines();
     lx_gi_init();
+    fx_init();
     gg_init();   /* Live GI's rays on the GPU when compute is there (LUXORA_GI_CPU=1: on the CPU) */
     R.ready = true;
     return true;
@@ -1996,6 +2009,7 @@ void lx_renderer_shutdown(void) {
     for (int c = 0; c < 2; c++) image_destroy(&R.gc_vis[c]);
     image_destroy(&R.gsdf);
     lm_comp_free();
+    fx_free();
     gg_free();
     image_destroy(&R.lightmap);
     image_destroy(&R.bvol);
@@ -2436,7 +2450,8 @@ static void target_alloc(LxRenderTarget *rt, bool with_ldr) {
     float scale = lx_clampf(R.settings.render_scale, 0.25f, 2.0f);
     rt->iw = (int)((float)rt->w * scale); if (rt->iw < 1) rt->iw = 1;
     rt->ih = (int)((float)rt->h * scale); if (rt->ih < 1) rt->ih = 1;
-    ImageDesc hd = {(uint32_t)rt->iw, (uint32_t)rt->ih, 1, 1, 1, R.hdr_format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    ImageDesc hd = {(uint32_t)rt->iw, (uint32_t)rt->ih, 1, 1, 1, R.hdr_format,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, false};
     image_create(&rt->hdr, &hd);
     ImageDesc dd = {(uint32_t)rt->iw, (uint32_t)rt->ih, 1, 1, 1, R.depth_format,
@@ -2486,7 +2501,9 @@ static void target_alloc(LxRenderTarget *rt, bool with_ldr) {
     }
 }
 
+static void fx_target_free(LxRenderTarget *rt);
 static void target_free(LxRenderTarget *rt) {
+    fx_target_free(rt);
     post_free(rt);
     image_destroy(&rt->hdr);
     image_destroy(&rt->depth);
@@ -3640,6 +3657,8 @@ static void sky_fill_ubo(LxScene *s, const LxGraphicsSettings *gs, const LxRende
     u->bolt_b[0] = v->bolt_seed; u->bolt_b[1] = s->sky.bolt_dist;
 }
 
+#include "fx_gpu.h"
+
 void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *target) {
     if (s) lx_scene_update_skins(s);   /* skinned meshes follow their bones */
     if (!R.frame_active || !s) return;
@@ -3685,6 +3704,7 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
     }
     lx_forge_update(s);   /* Forge Meshes that changed (previews show them too) */
     lx_scene_update_transforms(s);
+    lx_particles_prepare(s);
     if (!R.preview) lightmaps_sync(s, fr);
 
     /* ---- GI ---- */
@@ -3735,6 +3755,19 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
                    (l->mode == LX_LIGHT_MIXED && l->mask_channel >= 0 ? 100.0f * (float)(l->mask_channel + 1) : 0.0f);
             L[8] = dir.x; L[9] = dir.y; L[10] = dir.z; L[11] = cosf(l->spot_angle_deg * 0.5f * LX_DEG2RAD);
         }
+    }
+    for (int i = 1; i < s->count && nl < MAX_LIGHTS; i++) {   /* the light effects throw: a fire's flicker, an explosion's flash */
+        const LxEntityData *d = &s->entities[i];
+        if (!d->alive || !d->active || !(d->comps & LX_COMP_PARTICLES) || !d->fx || !d->fx->light_on || entity_hidden(s, d)) continue;
+        float k = lx_particles_light(d->fx) * d->fx->light_intensity * d->fx->brightness;
+        if (k <= 0.001f) continue;
+        light_casts[nl] = d->fx->light_shadows;
+        float *L = ubo.lights[nl++];
+        float jitter = d->fx->light_flicker * 0.03f, t = d->fx->time * 9.0f;
+        L[0] = d->world.m[12] + sinf(t * 1.3f) * jitter; L[1] = d->world.m[13] + d->fx->light_height * d->fx->size + sinf(t * 1.7f + 1) * jitter;
+        L[2] = d->world.m[14] + sinf(t * 1.1f + 2) * jitter; L[3] = lx_maxf(0.05f, d->fx->light_range * sqrtf(lx_maxf(d->fx->size, 0.01f)));
+        L[4] = d->fx->light_color.x * d->fx->tint.x * k; L[5] = d->fx->light_color.y * d->fx->tint.y * k; L[6] = d->fx->light_color.z * d->fx->tint.z * k;
+        L[7] = 1.0f;
     }
     ubo.view = view->view;
     ubo.proj = view->proj;
@@ -3953,6 +3986,7 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
             }
         }
     }
+    fx_collect(s, view, &ubo);
     if (cards_gather) { cards_finish(cmd, fr, view->eye); R.cards_live = true; }
     bool ok = dl_upload(&R.main_list, fr);
     if (R.trans_list.nb) {
@@ -4082,7 +4116,7 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
     bool precip = precip_drops + precip_flakes > 0;
     bool shafts_on = gs->godrays_enabled && gs->godrays_intensity > 0.0f && persp;   /* they read the depth buffer too */
     bool see_through = R.trans_list.nb > 0;   /* drawn in the overlay pass, over the finished solid world */
-    bool post = mrt || shafts_on || see_through || view->highlight || view->draw_grid || precip;
+    bool post = mrt || shafts_on || see_through || view->highlight || view->draw_grid || precip || FX.draws > 0;
     if (mrt) {
         GpuImage *g[3] = {&rt->gnormal, &rt->gspec, &rt->gamb};
         for (int i = 0; i < 3; i++)
@@ -4278,6 +4312,7 @@ void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *targe
             vkCmdDraw(cmd, 6, 1, 0, 0);
         }
         vkCmdEndRendering(cmd);
+        fx_run(cmd, rt, view, fr->scene_set, ubo_off);   /* fire, smoke, liquid, lights */
     }
     image_barrier(cmd, rt->hdr.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,

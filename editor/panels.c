@@ -40,6 +40,7 @@ uint32_t ed_color_for_icon(UiIcon icon) {
 UiIcon ed_icon_for_entity(LxScene *s, LxEntity e) {
     uint32_t c = lx_entity_components(s, e);
     if (c & LX_COMP_CUTSCENE) return UI_ICON_FILM;
+    if (c & LX_COMP_PARTICLES) return UI_ICON_PARTICLES;
     if (c & LX_COMP_CAMERA) return UI_ICON_CAMERA;
     if (c & LX_COMP_LIGHT) {
         LxLight *l = lx_get_light(s, e);
@@ -605,6 +606,7 @@ static void add_component(UiNode *n) {
     case LX_COMP_REFLECTION_PROBE: lx_add_reflection_probe(s, e); break;
     case LX_COMP_BAKE_VOLUME: lx_add_bake_volume(s, e); break;
     case LX_COMP_CUTSCENE: lx_add_cutscene(s, e); break;
+    case LX_COMP_PARTICLES: lx_add_particles(s, e, NULL); break;
     case LX_COMP_COLLIDER: {
         /* pick the shape that fits the mesh */
         LxMeshRenderer *m = lx_get_mesh(s, e);
@@ -649,7 +651,8 @@ static void add_component_menu(UiNode *b) {
         {LX_COMP_RIGIDBODY, "Rigidbody", UI_ICON_RIGIDBODY}, {LX_COMP_CHARACTER, "Character Controller", UI_ICON_CHARACTER},
         {LX_COMP_ANIMATOR, "Animator", UI_ICON_ANIMATOR}, {LX_COMP_STATE_GRAPH, "State Graph", UI_ICON_GRAPH},
         {LX_COMP_BAKE_VOLUME, "Baked Lighting Volume", UI_ICON_GRID}, {LX_COMP_TERRAIN, "Terrain", UI_ICON_TERRAIN},
-        {LX_COMP_FORGE, "Forge Mesh (Lux Forge)", UI_ICON_CUBE}, {LX_COMP_CUTSCENE, "Cutscene", UI_ICON_FILM}};
+        {LX_COMP_FORGE, "Forge Mesh (Lux Forge)", UI_ICON_CUBE}, {LX_COMP_CUTSCENE, "Cutscene", UI_ICON_FILM},
+        {LX_COMP_PARTICLES, "Particle System", UI_ICON_PARTICLES}};
     for (int i = 0; i < (int)(sizeof comps / sizeof comps[0]); i++) {
         UiNode *it = ui_menu_item(ED.ui, p, comps[i].name, NULL, add_component);
         it->icon = comps[i].icon;
@@ -736,6 +739,11 @@ static void build_entity_inspector(UiNode *body) {
         static bool g_open_cutscene = true;
         sec = comp_section(body, UI_ICON_FILM, "Cutscene", &g_open_cutscene, LX_COMP_CUTSCENE);
         ed_cutscene_section(sec, e);
+    }
+    if (d->comps & LX_COMP_PARTICLES) {
+        static bool g_open_particles = true;
+        sec = comp_section(body, UI_ICON_PARTICLES, "Particle System", &g_open_particles, LX_COMP_PARTICLES);
+        ed_particles_section(sec, e);
     }
     if (d->comps & LX_COMP_CAMERA) {
         sec = comp_section(body, UI_ICON_CAMERA, "Camera", &g_open_camera, LX_COMP_CAMERA);
@@ -1278,7 +1286,7 @@ static void build_asset_inspector(UiNode *body) {
                 {LX_COMP_MESH, "Mesh"}, {LX_COMP_LIGHT, "Light"}, {LX_COMP_CAMERA, "Camera"}, {LX_COMP_AUDIO_SOURCE, "Audio"},
                 {LX_COMP_BEHAVIOUR, "Behaviour"}, {LX_COMP_COLLIDER, "Collider"}, {LX_COMP_RIGIDBODY, "Rigidbody"},
                 {LX_COMP_CHARACTER, "Character"}, {LX_COMP_REFLECTION_PROBE, "Probe"}, {LX_COMP_CROWD, "Crowd"}, {LX_COMP_ANIMATOR, "Animator"},
-                {LX_COMP_BAKE_VOLUME, "Volume"}, {LX_COMP_CUTSCENE, "Cutscene"}};
+                {LX_COMP_BAKE_VOLUME, "Volume"}, {LX_COMP_CUTSCENE, "Cutscene"}, {LX_COMP_PARTICLES, "Particles"}};
             for (size_t k = 0; k < sizeof K / sizeof K[0]; k++)
                 if (c & K[k].bit) {
                     if (comps[0]) lx_strcpy(comps + strlen(comps), sizeof comps - strlen(comps), ", ");
@@ -1774,6 +1782,10 @@ static void lighting_frame(UiNode *body) {
                                              "reflection cards, ambient occlusion and sun shafts; each can be turned back on in its section.");
     UiNode *rs = slider_row(sec, "Render Scale", &g->render_scale, 0.25f, 2);
     rs->on_change = graphics_changed;
+    UiNode *pq = ui_dropdown(ui, ed_prop_row(sec, "Particle Quality"), &g->particle_quality, QUALITY, 4);
+    pq->grow = 1;
+    pq->on_change = graphics_changed;
+    lx_strcpy(pq->tooltip, sizeof pq->tooltip, "How finely fire, smoke and liquid are drawn. Low and Medium suit phones: soft things are drawn smaller and far away effects use fewer particles.");
     lx_strcpy(rs->tooltip, sizeof rs->tooltip, "The resolution the 3D view is drawn at, against the window's: below 1 is faster and softer, above 1 sharper and slower.");
 
     sec = ed_section(body, UI_ICON_GLOBE, "Sky & Environment (scene)", &g_open_env, NULL);

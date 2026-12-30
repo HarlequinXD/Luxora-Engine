@@ -42,6 +42,7 @@ void lx_graphics_apply_preset(LxGraphicsSettings *g, int preset) {
     g->gi_max_bounces = bounces[preset];
     g->gi_probe_resolution = probes[preset];
     g->lod_bias = lod_bias[preset];
+    g->particle_quality = preset;
     g->reflection_resolution = probe_res[preset];
     g->ssr_enabled = ssr[preset];
     g->reflection_cards = cards[preset];
@@ -143,6 +144,7 @@ bool lx_project_save(const LxProject *p) {
                  g->ssr_max_roughness, g->reflection_cards);
     lx_sb_printf(&sb, "ao = %d\nao_radius = %g\nao_intensity = %g\nbloom = %d\nbloom_intensity = %g\ngodrays = %d\ngodrays_intensity = %g\n",
                  g->ao_enabled, g->ao_radius, g->ao_intensity, g->bloom_enabled, g->bloom_intensity, g->godrays_enabled, g->godrays_intensity);
+    lx_sb_printf(&sb, "particles = %d\n", g->particle_quality);
     lx_sb_printf(&sb, "grain_style = %d\ngrain_size = %g\n", g->grain_style, g->grain_size);
     lx_sb_printf(&sb, "vignette = %g\nfilm_grain = %g\nchromatic_aberration = %g\ncontrast = %g\nsaturation = %g\ntemperature = %g\n",
                  g->vignette, g->film_grain, g->chromatic_aberration, g->contrast, g->saturation, g->temperature);
@@ -203,6 +205,7 @@ bool lx_project_load(LxProject *p, const char *root) {
         } else if (!strcmp(section, "graphics")) {
             if (!strcmp(k, "quality")) g->quality_preset = n;
             else if (!strcmp(k, "render_scale")) g->render_scale = f;
+            else if (!strcmp(k, "particles")) g->particle_quality = n < 0 ? 0 : n > 3 ? 3 : n;
             else if (!strcmp(k, "shadow_resolution")) g->shadow_resolution = n;
             else if (!strcmp(k, "shadow_cascades")) g->shadow_cascades = n;
             else if (!strcmp(k, "shadow_distance")) g->shadow_distance = f;

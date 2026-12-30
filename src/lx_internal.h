@@ -341,6 +341,8 @@ typedef struct LxEntityData {
     LxTerrainComponent *terrain;   /* Terrain component (heap) */
     LxForgeMesh *forge;            /* Forge Mesh component (heap, with its arrays) */
     LxCutscene *cutscene;          /* Cutscene component (heap, with its arrays) */
+    LxParticles *fx;               /* Particle System component (heap) */
+    struct LxParticlesRun *fx_run;
     uint8_t generated;        /* made by the engine at run time, never saved or shown in the hierarchy: LX_GEN_* */
 } LxEntityData;
 #define LX_GEN_TERRAIN_CHUNK 1
@@ -348,6 +350,47 @@ typedef struct LxEntityData {
 #define LX_GEN_SCATTER 3
 #define LX_GEN_FORGE_PART 4   /* a Forge Mesh's faces in material slots 1.. */
 #define LX_GEN_CUTSCENE 5     /* a playing cutscene's camera */
+
+/* ---------- particles (src/fx) ---------- */
+struct LxStrBuf;
+#define LX_PFX_HIST 32      /* where a moving effect has been: enough to place particles that were left behind */
+typedef struct LxParticlesRun {   /* worked out while it plays; never saved */
+    LxVec3 pos[LX_PFX_HIST];     /* newest first, one every hist_dt seconds */
+    LxQuat rot[LX_PFX_HIST];
+    float hist_dt, hist_t;       /* the time of pos[0] */
+    bool ready, moved, was_active;
+    float floor_y;
+    double floor_checked;
+    LxVec3 floor_at;
+    double edit_clock;
+} LxParticlesRun;
+void lx_particles_update(LxScene *s, float dt);        /* a simulated frame */
+void lx_particles_prepare(LxScene *s);                 /* before drawing: histories, floors, and time while editing */
+void lx_particles_free(LxEntityData *d);
+void lx_particles_copy_component(LxEntityData *dst, const LxEntityData *src);
+void lx_particles_scene_start(LxScene *s, bool playing);
+void lx_particles_write(struct LxStrBuf *sb, const LxParticles *p);
+void lx_particles_read(LxParticles *p, const char *field, const char *value);
+float lx_particle_layer_radius(const LxParticles *p, int layer);   /* metres from the object its particles can reach */
+float lx_particles_light(const LxParticles *p);        /* how bright its light is now, 0..1+ */
+/* a layer's settings as a table: saving, loading and the Inspector all go through it */
+typedef enum { LX_PF_FLOAT, LX_PF_INT, LX_PF_BOOL, LX_PF_VEC3, LX_PF_COLOR } LxPfType;
+typedef struct LxParticleField {
+    const char *key, *label, *tip;
+    LxPfType type;
+    size_t offset;
+    float min, max, step;
+    int group;                  /* 0 when, 1 where, 2 moving, 3 look */
+    const char *options;        /* ints: "A|B|C" */
+} LxParticleField;
+extern const LxParticleField LX_PARTICLE_FIELDS[];
+extern const int LX_PARTICLE_FIELD_COUNT;
+/* NULL = the setting matters; else why it does nothing here */
+const char *lx_particle_field_off(const LxParticles *p, int layer, const LxParticleField *f);
+bool lx_particle_preset_build(int index, LxParticles *p);
+void lx_particle_preset_picture(int index, float *metres, float *seconds);   /* how to photograph it: how much to show, and when */
+float lx_particle_preset_lift(int index);
+int lx_particle_preset_aims(int index);
 
 /* ---------- cutscenes (src/cutscene/cutscene.c) ---------- */
 struct LxStrBuf;

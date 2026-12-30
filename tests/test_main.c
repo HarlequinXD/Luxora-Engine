@@ -4593,6 +4593,140 @@ static void test_state_graph(void) {
 #include "test_fsm.c"
 
 /* LUXORA_TEST=<part of a name> runs only the tests whose names contain it */
+/* ---------------- particles ---------------- */
+static bool floats_ok(const LxParticleLayer *l) {   /* every setting inside what the Inspector lets you choose */
+    for (int k = 0; k < LX_PARTICLE_FIELD_COUNT; k++) {
+        const LxParticleField *f = &LX_PARTICLE_FIELDS[k];
+        const uint8_t *at = (const uint8_t *)l + f->offset;
+        float v[3] = {0, 0, 0};
+        int n = 1;
+        if (f->type == LX_PF_FLOAT) v[0] = *(const float *)at;
+        else if (f->type == LX_PF_INT) v[0] = (float)*(const int *)at;
+        else if (f->type == LX_PF_VEC3 || f->type == LX_PF_COLOR) { memcpy(v, at, sizeof v); n = 3; }
+        else continue;
+        for (int i = 0; i < n; i++)
+            if (!isfinite(v[i]) || v[i] < f->min - 1e-5f || v[i] > f->max + 1e-5f) { printf("    %s: %s = %g\n", l->name, f->label, v[i]); return false; }
+    }
+    return true;
+}
+static void test_particles(void) {
+    printf("particles\n");
+    int n = lx_particle_preset_count();
+    CHECK(n >= 100, "at least a hundred presets");
+    bool names = true, build = true, range = true, saved = true, reach = true, about = true, partners = true;
+    LxScene *s = lx_scene_create("FX");
+    LxEntity e = lx_entity_create(s, "Fire");
+    LxParticles *p = lx_add_particles(s, e, NULL);
+    CHECK(p && p->count > 1 && !strcmp(p->preset, "Campfire"), "a new Particle System is a campfire");
+    int simple = 0, rich = 0;
+    for (int i = 0; i < n; i++) {
+        const char *nm = lx_particle_preset_name(i);
+        for (int j = 0; j < i; j++) if (!strcmp(nm, lx_particle_preset_name(j))) names = false;
+        if (!nm[0] || !lx_particle_preset_group(i)[0] || strlen(lx_particle_preset_about(i)) < 8) about = false;
+        if (!lx_particles_use_preset(p, nm) || p->count < 1 || p->count > LX_PARTICLE_LAYERS) { build = false; continue; }
+        simple += p->count == 1;
+        rich += p->count >= 5;
+        for (int k = 0; k < p->count; k++) {
+            if (!floats_ok(&p->layers[k])) { printf("  %s\n", nm); range = false; }
+            float r = lx_particle_layer_radius(p, k);
+            if (!isfinite(r) || r <= 0 || r > 2000) reach = false;
+            if (p->layers[k].from != LX_FROM_SOURCE && (p->layers[k].from_layer == k || p->layers[k].from_layer >= p->count)) partners = false;
+        }
+        float len = lx_particles_length(p);
+        if (!isfinite(len) || len < 0) reach = false;
+        /* through a file and back */
+        char *text = lx_scene_serialize(s);
+        LxScene *t = lx_scene_deserialize(text);
+        LxParticles *q = lx_get_particles(t, lx_entity_find(t, "Fire"));
+        if (!q || q->count != p->count || strcmp(q->preset, p->preset) || q->light_on != p->light_on) saved = false;
+        else for (int k = 0; k < p->count; k++)
+            for (int f = 0; f < LX_PARTICLE_FIELD_COUNT; f++) {
+                const LxParticleField *d = &LX_PARTICLE_FIELDS[f];
+                const uint8_t *a = (const uint8_t *)&p->layers[k] + d->offset, *b = (const uint8_t *)&q->layers[k] + d->offset;
+                bool same = d->type == LX_PF_FLOAT ? fabsf(*(const float *)a - *(const float *)b) < 1e-3f * (1 + fabsf(*(const float *)a))
+                          : d->type == LX_PF_INT ? *(const int *)a == *(const int *)b : d->type == LX_PF_BOOL ? *(const bool *)a == *(const bool *)b
+                          : lx_len3(lx_sub3(*(const LxVec3 *)a, *(const LxVec3 *)b)) < 1e-3f;
+                if (!same) { printf("  %s, %s: %s\n", nm, p->layers[k].name, d->label); saved = false; }
+            }
+        lx_scene_destroy(t);
+        lx_free(text);
+    }
+    CHECK(names, "no two presets share a name");
+    CHECK(about, "every preset has a group and says what it is");
+    CHECK(build, "every preset has layers");
+    CHECK(simple >= 10 && rich >= 10, "from simple ones to layered ones");
+    CHECK(range, "their settings are all ones you could choose yourself");
+    CHECK(reach, "their reach and length are known");
+    CHECK(partners, "layers that come from others have a partner");
+    CHECK(saved, "every preset saves and loads the same");
+    CHECK(!lx_particles_use_preset(p, "No Such Effect") && p->count > 0, "an unknown preset changes nothing");
+
+    /* files from elsewhere: nonsense stays inside the limits */
+    LxScene *bad = lx_scene_deserialize("[scene]\nname = B\n[entity]\nname = X\nfx.layer = 99 1 Odd\nfx.l.rate = nan\nfx.l.life = -5\nfx.l.size = 1e30\nfx.l.from_layer = 77\n"
+        "fx.layer = 1 1 b\nfx.layer = 1 1 c\nfx.layer = 1 1 d\nfx.layer = 1 1 e\nfx.layer = 1 1 f\nfx.layer = 1 1 g\nfx.layer = 1 1 h\nfx.layer = 1 1 toomany\nfx.l.rate = 777\n");
+    LxEntity be = lx_entity_find(bad, "X");
+    LxParticles *bp = lx_get_particles(bad, be);
+    CHECK(bp && bp->count == LX_PARTICLE_LAYERS && floats_ok(&bp->layers[0]), "a broken file is read within the limits");
+    CHECK(bp && bp->layers[LX_PARTICLE_LAYERS - 1].rate != 777, "a layer too many doesn't spill into the last one");
+    lx_scene_destroy(bad);
+
+    /* layers */
+    lx_particles_use_preset(p, "Firework");
+    int cnt = p->count;
+    CHECK(p->layers[3].from == LX_FROM_TRAIL && p->layers[3].from_layer == 2, "the stars leave trails");
+    lx_particle_remove_layer(p, 1);
+    CHECK(p->count == cnt - 1 && p->layers[2].from_layer == 1 && p->layers[1].from_layer == 0, "removing a layer keeps the others with their partners");
+    lx_particle_remove_layer(p, 1);
+    CHECK(p->layers[1].from == LX_FROM_SOURCE, "a layer whose partner is gone stands on its own");
+    while (lx_particle_add_layer(p, LX_LOOK_SMOKE) >= 0) {}
+    CHECK(p->count == LX_PARTICLE_LAYERS, "eight layers and no more");
+
+    /* playing */
+    lx_particles_use_preset(p, "Small Explosion");
+    float len = lx_particles_length(p);
+    CHECK(len > 0.5f && len < 10, "an explosion ends");
+    lx_scene_simulate(s, 0.01f);
+    p = lx_get_particles(s, e);
+    CHECK(lx_particles_playing(s, e), "Play On Start plays it");
+    for (float t = 0; t < len + 0.2f; t += 0.05f) lx_scene_simulate(s, 0.05f);
+    CHECK(!lx_particles_playing(s, e), "...until it's over");
+    lx_particles_play(s, e);
+    CHECK(lx_particles_playing(s, e) && lx_get_particles(s, e)->time == 0, "a script plays it again");
+    lx_particles_use_preset(lx_get_particles(s, e), "Campfire");
+    lx_particles_play(s, e);
+    for (int i = 0; i < 400; i++) lx_scene_simulate(s, 0.05f);
+    CHECK(lx_particles_playing(s, e) && lx_particles_length(lx_get_particles(s, e)) == 0, "a campfire burns on");
+    lx_particles_stop(s, e, false);
+    lx_scene_simulate(s, 0.05f);
+    CHECK(lx_particles_playing(s, e), "told to stop, it dies down");
+    for (int i = 0; i < 200; i++) lx_scene_simulate(s, 0.05f);
+    CHECK(!lx_particles_playing(s, e), "...and is out");
+    LxEntity bang = lx_spawn_effect(s, "Blood Hit", lx_v3(1, 2, 3), 2);
+    CHECK(bang && lx_get_particles(s, bang)->size == 2 && lx_particles_playing(s, bang), "spawn an effect");
+    for (int i = 0; i < 200; i++) lx_scene_simulate(s, 0.05f);
+    CHECK(!lx_entity_valid(s, bang), "it removes itself when it's over");
+    LxEntity c = lx_entity_duplicate(s, e);
+    CHECK(lx_get_particles(s, c) && lx_get_particles(s, c) != lx_get_particles(s, e), "a copy has its own effect");
+    lx_remove_component(s, c, LX_COMP_PARTICLES);
+    CHECK(!lx_get_particles(s, c), "remove the component");
+    lx_scene_stop_simulation(s);
+    /* a moving effect remembers where it was */
+    lx_particles_use_preset(lx_get_particles(s, e), "Fireball");
+    lx_scene_simulate(s, 0.01f);
+    for (int i = 0; i < 30; i++) {
+        lx_entity_set_position(s, e, lx_v3((float)i * 0.1f, 1, 0));
+        lx_scene_simulate(s, 1 / 60.0f);
+        lx_scene_update_transforms(s);
+        lx_particles_prepare(s);
+    }
+    LxParticlesRun *r = lx_entity_data(s, e)->fx_run;
+    bool order = r->moved;
+    for (int i = 1; i < 6; i++) if (r->pos[i].x > r->pos[i - 1].x + 1e-5f) order = false;
+    CHECK(order, "a moving effect knows its way");
+    lx_scene_stop_simulation(s);
+    lx_scene_destroy(s);
+}
+
 /* ---------------- cutscenes ---------------- */
 static void test_cutscene(void) {
     printf("cutscenes\n");
@@ -4839,6 +4973,7 @@ int main(void) {
     RUN(test_buildings);
     RUN(test_character_in_building);
     RUN(test_forge);
+    RUN(test_particles);
     RUN(test_cutscene);
     RUN(test_bake_volumes);
     RUN(test_gi_sky_calibration);

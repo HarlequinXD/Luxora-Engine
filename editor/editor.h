@@ -214,6 +214,14 @@ void ed_animator_asset_inspector(UiNode *body, const char *ref);
 
 /* cutscene_editor.c: the Cutscene workspace */
 UiNode *ed_cutscene_panel(UiNode *parent);
+void ed_particles_section(UiNode *sec, LxEntity e);     /* the Inspector's Particle System section (particles_editor.c) */
+void ed_particles_render(void);
+void ed_particles_shutdown(void);
+void ed_particles_pick(LxEntity e);                     /* the preset picker */
+LxEntity ed_particles_create(void);
+void ed_particles_open_layer(int layer);
+void ed_particles_test(const char *what, const char *arg);
+void ed_particles_sheet(const char *spec);             /* screenshots */
 LxEntity ed_cutscene_create(void);           /* the rig (Create > Cutscene) */
 void ed_cutscene_open(LxEntity e);
 void ed_cutscene_render(void);

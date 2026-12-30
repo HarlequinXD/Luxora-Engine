@@ -333,6 +333,7 @@ void ed_close_project(void) {
     if (ED.viewport_rt) { lx_render_target_destroy(ED.viewport_rt); ED.viewport_rt = NULL; }
     ed_thumbs_shutdown();
     ed_cutscene_shutdown();
+    ed_particles_shutdown();
     ed_previews_shutdown();   /* the thumbnails were of this project's assets */
     lx_assets_clear();
     lx_gi_reset();
@@ -711,6 +712,7 @@ LxEntity ed_create(const char *what) {
         }
     if (!e && !strcmp(what, "Terrain")) e = ed_terrain_create();
     if (!e && !strcmp(what, "Cutscene")) e = ed_cutscene_create();
+    if (!e && !strcmp(what, "Particle System")) e = ed_particles_create();
     for (int k = 0; k < LX_FORGE_SHAPE_COUNT && !e; k++) {   /* "Forge Cube", "Forge Stairs", ... */
         char name[48];
         snprintf(name, sizeof name, k == LX_FORGE_CUBE ? "%s" : "Forge %s", lx_forge_shape_name((LxForgeShape)k));
@@ -908,6 +910,7 @@ static void m_rename(UiNode *n) { LX_UNUSED(n); ed_rename_dialog(ED.selected); }
 static void m_focus(UiNode *n) { LX_UNUSED(n); ed_focus_selected(); }
 static void m_deselect(UiNode *n) { LX_UNUSED(n); ed_select(0); }
 static void m_create(UiNode *n) { ed_create(n->text); }
+static void m_particles(UiNode *n) { ui_close_popups(ED.ui); LxEntity e = ed_create(n->text); if (e) ed_particles_pick(e); }
 static void m_forge_shapes(UiNode *n) { ed_forge_shape_picker_soon(n->x + n->cw / 2, n->y); }
 static void m_play(UiNode *n) { LX_UNUSED(n); if (ED.play == ED_EDIT) ed_play(); else ed_stop(); }
 static void m_pause(UiNode *n) { LX_UNUSED(n); ed_pause(); }
@@ -974,6 +977,7 @@ static void create_items(UiNode *p) {
     item(p, "Capsule", NULL, UI_ICON_CAPSULE, m_create);
     ui_menu_separator(ED.ui, p);
     item(p, "Camera", NULL, UI_ICON_CAMERA, m_create);
+    item(p, "Particle System", NULL, UI_ICON_PARTICLES, m_particles);
     item(p, "Cutscene", NULL, UI_ICON_FILM, m_create);
     item(p, "Directional Light", NULL, UI_ICON_SUN, m_create);
     item(p, "Point Light", NULL, UI_ICON_BULB, m_create);

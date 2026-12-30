@@ -64,6 +64,17 @@ Two frames are in flight. Per-frame resources (UBO slices, the instance stream, 
 - **Grass and scatter** are made per loaded chunk from the paint: grass as instanced tufts that sway (instance `lm.w = -2`), scatter as prefab instances. Both are generated objects like the chunks.
 - Live GI builds its distance fields from LOD2 of each chunk.
 
+## Particles (src/fx, src/gfx/fx_gpu.h, shaders/fx*, editor/particles_editor.c)
+
+- **Nothing is simulated or stored per particle.** A particle's birth, place, speed and looks follow from its number and the effect's time, and `shaders/fx_motion.glsl` works them out in the vertex shader: closed-form flight with drag, wind and gravity, bounces solved one by one, swirls from a small tiling curl-noise volume. No particle buffers, no compute pass, no sorting (streams are drawn oldest first, so the order never jumps), and an effect can be paused, sped up or shown at any moment.
+- **Component**: `LxParticles` holds up to 8 `LxParticleLayer`s. Every setting is a row in `LX_PARTICLE_FIELDS` (particles.c): saving (`fx.` lines, only what differs from a plain layer), loading with limits, and the Inspector all go through that table. To add a setting: the struct, the table, `fx_gpu.h`'s rows, the shader. `lx_particle_field_off` says when a setting does nothing and why; the Inspector fades it and shows the reason.
+- **Layers can come from each other** (a trail, or a burst where the other's particles die), up to two deep: the shader works out the partner's particle at the moment this one left it.
+- **Moving effects**: the last places are kept (`LxParticlesRun`) and sent along, so what was left behind stays put. The floor is one ray straight down from the effect: particles bounce and splat at that height, not on walls or steps.
+- **Drawing** (`fx_run`, after the see-through objects): fire and smoke go into two small pictures. Fire adds *heat*, and only the sum becomes colour (`fx_soft_comp`), so flames merge. Liquid adds roundness and thickness, and `fx_liquid_comp` turns the sum into a surface with refraction, reflections and highlights. Then, over the picture: haze, the two results (their edges follow the depth buffer), and the crisp ones (sparks, lights, shapes, lightning, debris). A layer is one draw call.
+- **Light on smoke** is worked out per particle, not per pixel (sun with shadow, Live GI, up to 16 lamps). An effect's own light joins the scene's 16 lights; it isn't part of the GI bounce.
+- **Cost**: Particle Quality sets the size of the small pictures (a third on Low, half on Medium and High, full on Ultra) and thins out particles on Low and Medium; far effects draw fewer, slightly bigger particles; whole effects out of view are skipped.
+- **Presets** (particle_presets.c) are only layers and settings. `LUXORA_FX_SHEET="<first>,<columns>,<count>[,<seconds apart>]"` photographs them for checking.
+
 ## Cutscenes (src/cutscene, editor/cutscene_editor.c)
 
 - **Component**: a Cutscene lives on an object and is saved in its scene as `cut.` lines, so undo and Play mode cover it like everything else. It holds shots (cameras, one after the other) and tracks (Move keys, Animation / Sound / Subtitle clips). Create > Cutscene makes a rig: that object, with a Film Camera under it that rests at a very low priority until the film plays.

@@ -268,6 +268,52 @@ static const LxFsmActionDesc A_CU_PLAY = {"Play Cutscene", "Cutscene",
     {POBJT("Cutscene", "the object with the Cutscene on it"), PEV("Finish Event"), PEV("No Cutscene Event")},
     sizeof(FsmCutWatch), LX_FSM_A_CONTINUOUS, LX_FSM_EVERY_FRAME, cu_play_enter, cu_play, NULL};
 
+/* ==========================================================================================
+ *  particles
+ * ========================================================================================== */
+typedef struct { bool sent; } FsmFxWatch;
+static void fx_play_enter(LxFsmCtx *c) {
+    LxEntity e = fsm_obj(c, 0);
+    if (e) lx_particles_play(c->scene, e);
+}
+static void fx_play(LxFsmCtx *c) {
+    FsmFxWatch *w = c->state;
+    if (w->sent) return;
+    LxEntity e = fsm_obj(c, 0);
+    if (e && lx_particles_playing(c->scene, e)) return;
+    w->sent = true;
+    lx_fsm_finish(c);
+    fsm_send(c, 1);
+}
+static const LxFsmActionDesc A_FX_PLAY = {"Play Particles", "Particles",
+    "Plays an object's Particle System from the start. The event is sent when it's over (an endless one never is).", "play particles {0}",
+    {POBJT("Particle System", "the object with the Particle System on it"), PEV("Finish Event")},
+    sizeof(FsmFxWatch), LX_FSM_A_CONTINUOUS, LX_FSM_EVERY_FRAME, fx_play_enter, fx_play, NULL};
+
+static void fx_stop(LxFsmCtx *c) {
+    LxEntity e = fsm_obj(c, 0);
+    if (e) lx_particles_stop(c->scene, e, lx_fsm_int(c, 1) == 1);
+}
+static const LxFsmActionDesc A_FX_STOP = {"Stop Particles", "Particles",
+    "Stops an object's Particle System: no new ones appear and the rest live out their lives, or everything vanishes at once.", "stop particles {0}",
+    {POBJT("Particle System", "the object with the Particle System on it"), PENUM("How", "Let It Die Down|Vanish At Once", "0")},
+    0, 0, LX_FSM_ONCE, fx_stop, fx_stop, NULL};
+
+static void fx_spawn(LxFsmCtx *c) {
+    LxVec3 at = lx_fsm_vec3(c, 2);
+    LxEntity o = fsm_obj(c, 1);
+    if (o) at = lx_add3(lx_entity_world_position(c->scene, o), at);
+    float size = lx_fsm_float(c, 3);
+    LxEntity e = lx_spawn_effect(c->scene, lx_fsm_string(c, 0), at, size > 0 ? size : 1);
+    lx_fsm_set_object(c, 4, e);
+}
+static const LxFsmActionDesc A_FX_SPAWN = {"Spawn Effect", "Particles",
+    "Makes a ready-made effect somewhere: an explosion, a splash, blood, a spell. It removes itself when it's over.", "effect {0} at {1}",
+    {PT("Effect", LX_FSM_STRING, "Small Explosion", "the name of any effect in the picker: Small Explosion, Blood Hit, Magic Burst..."),
+     POBJT("At Object", "where it appears"), PT("Offset", LX_FSM_VEC3, "0 0 0", "added to the object's place"),
+     PT("Size", LX_FSM_FLOAT, "1", "1 = as designed"), POPT("Store Effect", LX_FSM_OBJECT)},
+    0, 0, LX_FSM_ONCE, fx_spawn, fx_spawn, NULL};
+
 static void cu_stop(LxFsmCtx *c) {
     LxEntity e = fsm_obj(c, 0);
     if (!e) return;
@@ -303,7 +349,7 @@ void fsm_register_scene(void) {
         &A_SN_LOAD, &A_SN_RELOAD, &A_SN_GET, &A_SN_QUIT, &A_SN_APP_INFO,
         &A_SV_SET, &A_SV_GET, &A_SV_HAS, &A_SV_DELETE, &A_SV_GLOBALS,
         &A_CP_SET, &A_CP_RESPAWN,
-        &A_CU_PLAY, &A_CU_STOP, &A_CU_GET,
+        &A_CU_PLAY, &A_CU_STOP, &A_CU_GET, &A_FX_PLAY, &A_FX_STOP, &A_FX_SPAWN,
         &A_IV_CHANGE, &A_IV_COUNT, &A_IV_LIST, &A_IV_PERSIST,
     };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) lx_fsm_register_action(all[i]);

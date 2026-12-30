@@ -1922,6 +1922,64 @@ static void s_grain_check(void) {
     if (ED.inspector_tabs) ED.inspector_tabs->tab_index = 0;
 }
 
+/* particles: make one, choose a preset, add and remove layers, undo, play */
+static LxEntity g_fx;
+static void s_fx_make(void) {
+    g_fx = ed_create("Particle System");
+    SMOKE_CHECK(g_fx && lx_get_particles(ED.scene, g_fx) && lx_get_particles(ED.scene, g_fx)->count > 1, "Create > Particle System");
+    ed_particles_pick(g_fx);
+}
+static void s_fx_picker(void) {
+    SMOKE_CHECK(ui_has_modal(ED.ui), "the preset picker is open");
+    smoke_shot("particles_picker.ppm");
+    ed_particles_test("search", "explosion");
+    ed_particles_test("use", "Big Explosion");
+}
+static void s_fx_chosen(void) {
+    LxParticles *p = lx_get_particles(ED.scene, g_fx);
+    SMOKE_CHECK(p && !strcmp(p->preset, "Big Explosion") && !strcmp(lx_entity_name(ED.scene, g_fx), "Big Explosion"), "the preset is on the object, and names it");
+    SMOKE_CHECK(!ui_has_modal(ED.ui), "...and the picker is gone");
+    ed_particles_open_layer(2);
+}
+static void s_fx_layers(void) {
+    smoke_shot("particles.ppm");
+    LxParticles *p = lx_get_particles(ED.scene, g_fx);
+    int n = p ? p->count : 0;
+    ed_particles_test("remove", "2");
+    p = lx_get_particles(ED.scene, g_fx);
+    SMOKE_CHECK(p && p->count == n - 1, "delete a layer");
+    ed_particles_test("add", "4");
+    p = lx_get_particles(ED.scene, g_fx);
+    SMOKE_CHECK(p && p->count == n && p->layers[n - 1].look == LX_LOOK_LIQUID, "add a layer of liquid");
+    ed_particles_test("up", "");
+    p = lx_get_particles(ED.scene, g_fx);
+    SMOKE_CHECK(p && p->layers[n - 2].look == LX_LOOK_LIQUID, "move it up");
+    ed_undo();
+    ed_undo();
+}
+static void s_fx_undone(void) {
+    LxEntity e = lx_entity_find(ED.scene, "Big Explosion");
+    LxParticles *p = lx_get_particles(ED.scene, e);
+    SMOKE_CHECK(p && p->count == 7, "undo takes the new layer away again");
+    ed_play();
+}
+static void s_fx_playing(void) {
+    LxEntity e = lx_entity_find(ED.scene, "Big Explosion");
+    SMOKE_CHECK(e && lx_particles_playing(ED.scene, e), "it plays in the game");
+    lx_spawn_effect(ED.scene, "Blood Hit", lx_v3(0, 1, 0), 1);
+    lx_spawn_effect(ED.scene, "Splash", lx_v3(1, 0, 0), 1);
+}
+static void s_fx_stop(void) { smoke_shot("particles_play.ppm"); ed_stop(); }
+static void s_fx_gone(void) {
+    LxEntity e = lx_entity_find(ED.scene, "Big Explosion");
+    SMOKE_CHECK(!lx_entity_find(ED.scene, "Blood Hit"), "Stop: what the game spawned is gone");
+    if (e) lx_entity_destroy(ED.scene, e);
+    ED.selected = 0;
+    ED.inspector_dirty = true;
+    ed_mark_changed();
+    ed_commit();
+}
+
 /* the Cutscene workspace: make a film, edit it, undo, play it in the game */
 static void s_cut_open(void) {
     if (!lx_entity_find(ED.scene, "Cube")) lx_spawn_primitive(ED.scene, LX_PRIM_CUBE, "Cube", lx_v3(0, 0.5f, 0));
@@ -2032,6 +2090,14 @@ static const struct { int frame; SmokeFn fn; const char *what; } TPL_STEPS[] = {
     {490, s_grain_off, "the Rendering tab, no film grain"},
     {493, s_grain_on, "choose the horror grain"},
     {497, s_grain_check, "picture of the horror grain"},
+    {501, s_fx_make, "make a Particle System"},
+    {515, s_fx_picker, "the preset picker"},
+    {519, s_fx_chosen, "the chosen effect"},
+    {529, s_fx_layers, "delete, add and move layers, undo"},
+    {533, s_fx_undone, "undone; play"},
+    {539, s_fx_playing, "the effect plays in the game"},
+    {547, s_fx_stop, "stop"},
+    {551, s_fx_gone, "back to normal"},
 };
 static int g_tpl_base = -1;
 
@@ -2054,5 +2120,5 @@ bool ed_smoke_step(int frame) {
             LX_INFO("[smoke] %s", TPL_STEPS[i].what);
             TPL_STEPS[i].fn();
         }
-    return frame - g_tpl_base < 499;
+    return frame - g_tpl_base < 556;
 }
