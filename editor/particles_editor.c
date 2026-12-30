@@ -10,7 +10,7 @@
 static LxScene *g_stage;
 static LxEntity g_actor;
 static int g_acting = -1;
-static LxEntity g_sun;
+static LxEntity g_sun, g_posts;
 
 static LxScene *stage(void) {
     if (g_stage) return g_stage;
@@ -35,6 +35,14 @@ static LxScene *stage(void) {
     fm->roughness = 0.62f;
     LxMeshRenderer *mr = lx_get_mesh(s, floor);
     if (mr) lx_strcpy(mr->material, sizeof mr->material, "builtin:fxfloor");
+    g_posts = lx_entity_create(s, "Posts");   /* only behind haze: bent air needs something to bend */
+    for (int i = 0; i < 9; i++) {
+        LxEntity b = lx_spawn_primitive(s, LX_PRIM_CUBE, "Post", lx_v3(((float)i - 4) * 0.42f, 1.0f, 1.3f));
+        lx_entity_set_scale(s, b, lx_v3(0.13f, 2, 0.13f));
+        LxMeshRenderer *pm = lx_get_mesh(s, b);
+        if (pm) lx_strcpy(pm->material, sizeof pm->material, i % 2 ? "builtin:red" : "builtin:white");
+        lx_entity_set_parent(s, b, g_posts);
+    }
     g_actor = lx_entity_create(s, "Effect");
     lx_add_particles(s, g_actor, NULL);
     g_acting = -1;
@@ -53,11 +61,18 @@ static void photograph(int preset, float at, LxRenderTarget *rt, int w, int h) {
     bool shines = !strcmp(g, "Fire") || !strcmp(g, "Magic") || !strcmp(g, "Explosions") || !strcmp(g, "Celebration") || !strcmp(g, "Sparks & Machines") || !strcmp(g, "Basics") || !strcmp(lx_particle_preset_name(preset), "Fireflies") || !strcmp(lx_particle_preset_name(preset), "Pollen");
     static const char *const LIT[] = {"Mushroom Cloud", "Mine Blast", "Debris Burst", "Shock Wave", "Confetti", "Puff", "Bubbles", "Drip"};
     for (size_t i = 0; i < sizeof LIT / sizeof LIT[0]; i++) if (!strcmp(lx_particle_preset_name(preset), LIT[i])) shines = false;
+    lx_entity_set_active(s, g_posts, !strcmp(lx_particle_preset_name(preset), "Heat Haze"));
     LxLight *sun = lx_get_light(s, g_sun);
     if (sun) sun->intensity = shines ? 0.8f : 3.2f;
     LxEnvironment *env = lx_scene_environment(s);
-    env->sky_zenith = shines ? lx_v3(0.050f, 0.056f, 0.072f) : lx_v3(0.17f, 0.19f, 0.23f);
-    env->sky_horizon = shines ? lx_v3(0.030f, 0.034f, 0.042f) : lx_v3(0.13f, 0.14f, 0.16f);
+    /* a studio backdrop: the floor melts into the sky, so no line crosses the picture like a title bar */
+    LxVec3 back = shines ? lx_v3(0.0125f, 0.0135f, 0.0165f) : lx_v3(0.105f, 0.110f, 0.122f);
+    env->sky_zenith = env->sky_horizon = back;
+    env->ground_color = lx_scale3(back, 0.6f);
+    env->fog_color = lx_scale3(back, 1.6f);   /* as bright as the sky is drawn */
+    float across, when_unused;
+    lx_particle_preset_picture(preset, &across, &when_unused);
+    env->fog_density = 0.42f / lx_maxf(across, 0.05f);
     if (!rt) return;
     p->playing = p->remove_when_done = true;   /* the picture sets the time, not the clock */
     p->stop_time = -1;
@@ -95,8 +110,8 @@ static void sheet_draw(UiNode *n, UiCtx *ui) {
     float w = n->cw / (float)g_sheet_cols, h = n->ch / (float)rows;
     for (int i = 0; i < g_sheet_n; i++) {
         float x = n->x + w * (float)(i % g_sheet_cols), y = n->y + h * (float)(i / g_sheet_cols);
-        if (g_sheet[i]) ui_draw_image(ui, lx_render_target_texture(g_sheet[i]), x + 1, y + 1, w - 2, h - 2);
-        ui_draw_text(ui, UI_FONT_BOLD, x + 8, y + 6, lx_particle_preset_name(g_sheet_time > 0 ? g_sheet_from : g_sheet_from + i), UI_HEX(0xffffff));
+        if (g_sheet[i]) ui_draw_image(ui, lx_render_target_texture(g_sheet[i]), x + 1, y + 24, w - 2, h - 26);
+        ui_draw_text(ui, UI_FONT_BOLD, x + 6, y + 4, lx_particle_preset_name(g_sheet_time > 0 ? g_sheet_from : g_sheet_from + i), UI_HEX(0xffffff));
     }
 }
 void ed_particles_sheet(const char *spec) {   /* "<first>,<columns>,<how many>[,<seconds apart>]": with seconds, one preset over time */
@@ -112,7 +127,7 @@ static bool sheet_render(void) {
     if (g_sheet_from < 0) return false;
     static int next;
     for (int k = 0; k < 2 && lx_renderer_can_draw_view(); k++) {
-        int i = next++ % g_sheet_n, w = 1580 / g_sheet_cols, rows = (g_sheet_n + g_sheet_cols - 1) / g_sheet_cols, h = 880 / rows;
+        int i = next++ % g_sheet_n, w = 1580 / g_sheet_cols, rows = (g_sheet_n + g_sheet_cols - 1) / g_sheet_cols, h = 880 / rows - 26;
         if (!g_sheet[i]) g_sheet[i] = lx_render_target_create(w, h);
         float m, at;
         int preset = g_sheet_time > 0 ? g_sheet_from : g_sheet_from + i;
