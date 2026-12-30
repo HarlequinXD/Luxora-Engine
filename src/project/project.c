@@ -108,6 +108,8 @@ static void defaults(LxProject *p) {
     p->physics = lx_physics_defaults();
     memset(&p->layers, 0, sizeof p->layers);
     lx_strcpy(p->layers.name[0], LX_LAYER_NAME_MAX, "Default");
+    static const char *tags[] = {"Player", "Enemy", "Pickup"};
+    for (int i = 0; i < 3; i++) lx_strcpy(p->tags.name[i], sizeof p->tags.name[i], tags[i]);
     p->build.target = lx_platform_current();
     if (p->build.target == LX_PLATFORM_ANDROID) p->build.target = LX_PLATFORM_LINUX;
     p->build.window_width = 1280;
@@ -153,6 +155,8 @@ bool lx_project_save(const LxProject *p) {
         if (p->layers.name[i][0]) lx_sb_printf(&sb, "layer.%d = %s\n", i, p->layers.name[i]);
     for (int i = 0; i < LX_LAYER_COUNT; i++)
         if (ph->layer_mask[i] != LX_ALL_LAYERS) lx_sb_printf(&sb, "collide.%d = %u\n", i, ph->layer_mask[i]);
+    lx_sb_printf(&sb, "\n[tags]\nlist = yes\n");   /* so a list that's been emptied stays empty */
+    for (int i = 0; i < LX_TAGS_MAX; i++) if (p->tags.name[i][0]) lx_sb_printf(&sb, "tag.%d = %s\n", i, p->tags.name[i]);
     lx_sb_printf(&sb, "\n[audio]\nmaster = %g\nbus_sfx = %g\nbus_music = %g\nbus_voice = %g\nbus_ambient = %g\n", a->master_volume,
                  a->bus_volume[0], a->bus_volume[1], a->bus_volume[2], a->bus_volume[3]);
     lx_sb_printf(&sb, "sample_rate = %d\nspeed_of_sound = %g\npropagation = %d\nrays = %d\nbounces = %d\nair_absorption = %g\ndoppler = %d\n",
@@ -248,6 +252,12 @@ bool lx_project_load(LxProject *p, const char *root) {
             } else if (!strncmp(k, "collide.", 8)) {
                 int i = atoi(k + 8);
                 if (i >= 0 && i < LX_LAYER_COUNT) ph->layer_mask[i] = (uint32_t)strtoul(v, NULL, 10);
+            }
+        } else if (!strcmp(section, "tags")) {
+            if (!strcmp(k, "list")) memset(&p->tags, 0, sizeof p->tags);
+            else if (!strncmp(k, "tag.", 4)) {
+                int i = atoi(k + 4);
+                if (i >= 0 && i < LX_TAGS_MAX) lx_strcpy(p->tags.name[i], sizeof p->tags.name[i], v);
             }
         } else if (!strcmp(section, "audio")) {
             if (!strcmp(k, "master")) a->master_volume = f;

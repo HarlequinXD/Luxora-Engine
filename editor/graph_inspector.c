@@ -511,6 +511,7 @@ static void param_row(UiNode *body, int si, int ai, int pi, const LxGraphAction 
     } else {
         pb_load(b, pd->type, gp->value, pd->options);
         value_field(row, b, pd->type, pd->options);
+        if (pd->type == LX_FSM_STRING) ed_tag_layer_button(row, row->last, pd->name);   /* a tag or layer: a list to pick from */
     }
     if (!out && pd->type != LX_FSM_EVENT) {
         UiNode *eq = ui_button(ED.ui, row, "=", toggle_var);

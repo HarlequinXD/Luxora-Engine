@@ -183,6 +183,7 @@ UiNode *ui_menu_item(UiCtx *ui, UiNode *popup, const char *text, const char *sho
 UiNode *ui_menu_separator(UiCtx *ui, UiNode *popup);
 UiNode *ui_modal(UiCtx *ui, const char *title, float w, float h); /* centred dialog with dimmed backdrop */
 void ui_close_popups(UiCtx *ui);
+UiNode *ui_top_popup(UiCtx *ui);                                  /* the menu or list that's open, or NULL */
 void ui_close_modal(UiCtx *ui);
 bool ui_has_modal(UiCtx *ui);
 /* floating tool window: stays open (unlike popups), dragged by its title bar, closed with its X.

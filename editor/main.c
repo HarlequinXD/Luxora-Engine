@@ -209,6 +209,7 @@ int main(int argc, char **argv) {
     }
     if (ED.has_project && getenv("LUXORA_SHOW_LIGHTING") && ED.inspector_tabs) ED.inspector_tabs->tab_index = 1;   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_FORGE_BUILDING")) ed_build_demo(atoi(getenv("LUXORA_FORGE_BUILDING")));   /* screenshots */
+    if (ED.has_project && ED.scene && getenv("LUXORA_SETTINGS")) ed_project_settings(atoi(getenv("LUXORA_SETTINGS")));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_FORGE_BEVEL")) ed_forge_demo(atoi(getenv("LUXORA_FORGE_BEVEL")));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_CUTSCENE")) {   /* screenshots: a sample film in the Cutscene workspace; "<mode 0..2>[,<seconds>]" */
         extern void ed_cutscene_demo(void);

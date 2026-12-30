@@ -1390,6 +1390,59 @@ static void s_building_inside(void) {
     SMOKE_CHECK(m && m->plan && m->plan->levels == 2 && m->face_count == g_building_faces, "the same building comes back (%d of %d faces)", m ? m->face_count : -1, g_building_faces);
     if (e) { lx_entity_destroy(ED.scene, e); ed_select(0); ed_mark_changed(); ed_commit(); }
 }
+static void s_tags_add(void) {
+    SMOKE_CHECK(ed_tags_test_add(0, " Ghost, ") >= 0 && ed_tags_test_add(1, "Doors") > 0, "add a tag and a layer to the project's lists");
+    SMOKE_CHECK(ed_tags_test_add(0, "Ghost") == ed_tags_test_add(0, "Ghost"), "the same name twice is one tag");
+    LxEntity e = ed_create("Cube");
+    lx_entity_set_name(ED.scene, e, "Tagged Cube");
+    ed_select(e);
+    ED.inspector_dirty = true;
+}
+static void s_tags_pick(void) {
+    LxEntity e = lx_entity_find(ED.scene, "Tagged Cube");
+    SMOKE_CHECK(ed_tags_test_pick(0, "Ghost") && !strcmp(lx_entity_tag(ED.scene, e), "Ghost"), "pick the tag in the Inspector");
+    SMOKE_CHECK(ed_tags_test_pick(1, "Doors") && lx_entity_layer(ED.scene, e) == lx_layer_find("Doors"), "and the layer, the same way");
+    SMOKE_CHECK(ed_tags_test_pick(0, "Untagged") && !lx_entity_tag(ED.scene, e)[0], "and back to Untagged");
+    LxProject p;
+    SMOKE_CHECK(lx_project_load(&p, ED.project.root) && !strcmp(p.layers.name[lx_layer_find("Doors")], "Doors"), "saved with the project");
+    bool ghost = false;
+    for (int i = 0; i < LX_TAGS_MAX; i++) ghost |= !strcmp(p.tags.name[i], "Ghost");
+    SMOKE_CHECK(ghost, "the tag too");
+    lx_entity_set_tag(ED.scene, e, "FromElsewhere");
+    ed_tags_learn();
+    ghost = false;
+    for (int i = 0; i < LX_TAGS_MAX; i++) ghost |= !strcmp(ED.project.tags.name[i], "FromElsewhere");
+    SMOKE_CHECK(ghost, "a tag a scene brings along joins the list");
+    /* the pick button beside a graph's fields */
+    static char one[64], many[64];
+    one[0] = 0;
+    lx_strcpy(many, sizeof many, "Doors");
+    UiNode *box = ui_box(ED.ui, ui_root(ED.ui), UI_ROW), *f1 = ui_textfield(ED.ui, box, one, sizeof one), *f2 = ui_textfield(ED.ui, box, many, sizeof many), *f3 = ui_textfield(ED.ui, box, one, sizeof one);
+    ed_tag_layer_button(box, f3, "Message");
+    SMOKE_CHECK(box->last == f3, "fields that take neither have no button");
+    ed_tag_layer_button(box, f1, "Tag Filter");
+    UiNode *b1 = box->last;
+    ed_tag_layer_button(box, f2, "Layers");
+    UiNode *b2 = box->last;
+    b1->on_click(b1);
+    UiNode *it = find_clickable(ui_top_popup(ED.ui), "Ghost");
+    if (it && it->on_click) it->on_click(it);
+    SMOKE_CHECK(!strcmp(one, "Ghost"), "a graph's tag is picked from the list (%s)", one);
+    ui_close_popups(ED.ui);
+    b2->on_click(b2);
+    it = find_clickable(ui_top_popup(ED.ui), "Default");
+    if (it && it->on_click) it->on_click(it);
+    SMOKE_CHECK(!strcmp(many, "Default, Doors"), "and its layers, several at once (%s)", many);
+    ui_close_popups(ED.ui);
+    ui_remove(ED.ui, box);
+    ui_close_modal(ED.ui);
+    ed_project_settings(ED_SETTINGS_TAGS);
+}
+static void s_tags_done(void) {
+    ui_close_modal(ED.ui);
+    LxEntity e = lx_entity_find(ED.scene, "Tagged Cube");
+    if (e) { lx_entity_destroy(ED.scene, e); ed_select(0); ed_mark_changed(); ed_commit(); }
+}
 static void s_forge_stairs(void) {
     ui_close_popups(ED.ui);
     LxEntity e = ed_create("Forge Stairs");
@@ -1545,7 +1598,10 @@ static const struct { int frame; SmokeFn fn; const char *what; } STEPS[] = {
     {364, s_building_mode, "Lux Forge: Build mode"},
     {365, s_building_play, "Lux Forge: Play from inside a Building"},
     {366, s_building_inside, "Lux Forge: inside a Building, save and load"},
-    {367, s_snap_grid, "grid snapping: new objects and Snap to Grid"},
+    {367, s_tags_add, "tags and layers: add"},
+    {369, s_tags_pick, "tags and layers: pick"},
+    {371, s_tags_done, "tags and layers: the settings page"},
+    {372, s_snap_grid, "grid snapping: new objects and Snap to Grid"},
 };
 
 

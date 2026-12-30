@@ -476,7 +476,7 @@ static void o_set_layer(LxFsmCtx *c) {
 static const LxFsmActionDesc A_O_SET_LAYER = {"Set Layer", "Game Object",
     "Moves an object onto a layer, which decides what it collides with and which searches find it.",
     "{0} -> layer {1}",
-    {POBJ("Object"), PT("Layer", LX_FSM_STRING, "Default", "the layer's name, from Project Settings"),
+    {POBJ("Object"), PT("Layer", LX_FSM_STRING, "Default", "the layer's name, from Project Settings > Tags & Layers"),
      PT("Include Children", LX_FSM_BOOL, "false", "move everything directly under it as well"),
      PEV("No Such Layer Event")},
     0, 0, LX_FSM_ONCE, o_set_layer, o_set_layer, NULL};

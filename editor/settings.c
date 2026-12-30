@@ -3,7 +3,7 @@
 #include "editor.h"
 
 static int g_category;
-#define SETTINGS_PAGES 6
+#define SETTINGS_PAGES 7
 static UiNode *g_settings_body, *g_nav[SETTINGS_PAGES];
 static bool g_dummy_open = true;
 
@@ -236,21 +236,7 @@ static void layer_changed(UiNode *n) {
     ed_settings_rebuild();
 }
 
-static void layer_name_changed(UiNode *n) {
-    /* a name nobody can look up is worse than none: two layers called the same thing make
-       lx_layer_find answer with whichever comes first, so the second one gives its name up */
-    int me = (int)n->tag;
-    LxLayers *l = &ED.project.layers;
-    for (int i = 0; i < LX_LAYER_COUNT; i++)
-        if (i != me && l->name[i][0] && !strcmp(l->name[i], l->name[me])) {
-            ui_notify(ED.ui, "Layer %d is already called %s", i, l->name[i]);
-            l->name[me][0] = 0;
-            break;
-        }
-    *lx_layers() = ED.project.layers;
-    save_project(n);
-    ed_settings_rebuild();
-}
+static void open_tags(UiNode *n) { LX_UNUSED(n); g_category = ED_SETTINGS_TAGS; ed_settings_rebuild(); }
 
 static void build_physics(UiNode *b) {
     UiCtx *ui = ED.ui;
@@ -263,38 +249,15 @@ static void build_physics(UiNode *b) {
     note(s, UI_ICON_INFO, "Higher rates and more iterations make tall stacks and fast objects more stable at a CPU cost. "
                           "60 Hz with 10 iterations suits most games.");
 
-    /* ---- the layers themselves ---- */
-    s = ed_section(b, UI_ICON_LAYERS, "Layers", &g_dummy_open, NULL);
-    note(s, UI_ICON_INFO, "Every object is on a layer, chosen beside its Tag in the Inspector. Name one here to start "
-                          "using it: the collision matrix below and the queries in a graph both go by these names.");
-    for (int i = 0; i < LX_LAYER_COUNT; i++) {
-        /* the named ones, and the first empty one after them - a new layer is made by naming it,
-           and offering all 32 at once would be a list nobody reads */
-        static bool shown_empty;
-        if (i == 0) shown_empty = false;
-        bool named = lx_layer_named(i);
-        if (!named) {
-            if (shown_empty) continue;
-            shown_empty = true;
-        }
-        char label[32];
-        snprintf(label, sizeof label, "Layer %d", i);
-        UiNode *row = ed_prop_row(s, label);
-        UiNode *tf = ui_textfield(ui, row, ED.project.layers.name[i], LX_LAYER_NAME_MAX);
-        tf->grow = 1;
-        tf->h = 22;
-        tf->tag = i;
-        tf->on_change = layer_name_changed;
-        if (i == 0) lx_strcpy(tf->hint, sizeof tf->hint, "Default");
-        else if (!named) lx_strcpy(tf->hint, sizeof tf->hint, "name it to add a layer");
-    }
-
     /* ---- what touches what ---- */
     int rows[LX_LAYER_COUNT];
     int nr = layer_rows(rows);
     s = ed_section(b, UI_ICON_COLLIDER, "Layer Collisions", &g_dummy_open, NULL);
     note(s, UI_ICON_INFO, "Untick a box to let two layers pass through each other. Queries take their own list of "
                           "layers, so this is only about things bumping into each other.");
+    UiNode *tl = ui_button(ui, s, "Edit Tags & Layers...", open_tags);
+    tl->icon = UI_ICON_LIST;
+    tl->h = 26;
     UiNode *head = ui_box(ui, s, UI_ROW);
     head->h = 22;
     UiNode *pad = ui_label(ui, head, "");
@@ -845,6 +808,7 @@ static void build_category(void) {
     case 2: build_sound(g_settings_body); break;
     case 3: build_input(g_settings_body); break;
     case 5: build_physics(g_settings_body); break;
+    case ED_SETTINGS_TAGS: ed_tags_layers_page(g_settings_body); break;
     default: build_platforms(g_settings_body); break;
     }
 }
@@ -865,9 +829,9 @@ void ed_project_settings(int category) {
     nav->w = 190;
     nav->gap = 2;
     /* page ids stay stable (menus open pages by id); Physics is id 5 but listed after Sound */
-    static const char *names[] = {"General", "Rendering", "Sound", "Physics", "Input Manager", "Platforms"};
-    static const UiIcon icons[] = {UI_ICON_APP, UI_ICON_RENDER, UI_ICON_SPEAKER, UI_ICON_RIGIDBODY, UI_ICON_GAMEPAD, UI_ICON_PHONE};
-    static const int ids[] = {0, 1, 2, 5, 3, 4};
+    static const char *names[] = {"General", "Rendering", "Sound", "Tags & Layers", "Physics", "Input Manager", "Platforms"};
+    static const UiIcon icons[] = {UI_ICON_APP, UI_ICON_RENDER, UI_ICON_SPEAKER, UI_ICON_LIST, UI_ICON_RIGIDBODY, UI_ICON_GAMEPAD, UI_ICON_PHONE};
+    static const int ids[] = {0, 1, 2, ED_SETTINGS_TAGS, 5, 3, 4};
     for (int i = 0; i < SETTINGS_PAGES; i++) {
         UiNode *b = ui_button(ui, nav, names[i], nav_pick);
         b->icon = icons[i];

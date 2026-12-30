@@ -1961,8 +1961,13 @@ static void process_input(UiCtx *ui, float dt) {
     /* press */
     if (lx_mouse_pressed(LX_MOUSE_LEFT)) {
         if (ui->popup_count && !over_popup) ui_close_popups(ui);
-        if (ui->focus && ui->focus != h) end_edit(ui, ui->focus, true);
         ui->active = h;
+        if (ui->focus && ui->focus != h) {
+            /* finishing a field can rebuild the panel under the mouse. What was pressed is gone then, and the click with
+             * it: it must not land on whatever has taken its place (or its memory) */
+            end_edit(ui, ui->focus, true);
+            h = ui->active;
+        }
         ui->press_pos = m;
         ui->dragged = false;
         if (h) {
@@ -2072,6 +2077,8 @@ static void process_input(UiCtx *ui, float dt) {
 /* ======================================================================
  *  dropdown & colour popups
  * ====================================================================== */
+UiNode *ui_top_popup(UiCtx *ui) { return ui->popup_count ? ui->popups[ui->popup_count - 1] : NULL; }
+
 static void dropdown_pick(UiNode *item) {
     UiNode *src = item->user;
     if (!src) return;
@@ -2080,7 +2087,9 @@ static void dropdown_pick(UiNode *item) {
 }
 
 static void open_dropdown(UiCtx *ui, UiNode *n) {
-    UiNode *p = ui_popup(ui, n->x, n->y + n->ch + S(ui, 2), n->cw / ui->scale);
+    float wide = n->cw;   /* as wide as the field, or its longest entry (with room for the tick beside it) */
+    for (int i = 0; i < n->option_count; i++) wide = lx_maxf(wide, ui_text_width(ui, UI_FONT_BODY, n->options[i]) + S(ui, 64));
+    UiNode *p = ui_popup(ui, n->x, n->y + n->ch + S(ui, 2), wide / ui->scale);
     if (!p) return;
     p->owner = n;
     for (int i = 0; i < n->option_count; i++) {
@@ -2396,6 +2405,7 @@ static void draw_node(UiCtx *ui, UiNode *n) {
 static void draw_tooltip(UiCtx *ui) {
     UiNode *n = ui->tooltip_node;
     if (!n || !n->tooltip[0] || ui->hover_time < 0.55f || ui->active || ui->dnd_active) return;
+    if (ui->popup_count && ui->popups[ui->popup_count - 1]->owner == n) return;   /* its list is open: don't cover it */
     const UiTheme *t = &ui->theme;
     float tw = ui_text_width(ui, UI_FONT_SMALL, n->tooltip) + S(ui, 16), th = ui_line_height(ui, UI_FONT_SMALL) + S(ui, 10);
     int sw, sh;

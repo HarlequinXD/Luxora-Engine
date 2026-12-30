@@ -1425,6 +1425,9 @@ LxEntity lx_entity_find_child(const LxScene *s, LxEntity parent, const char *nam
  * A mask is a bit per layer. In a graph, where bits are awkward, the queries take the names instead:
  * "Ground, Props" means those two, and nothing means every layer. */
 typedef struct LxLayers { char name[LX_LAYER_COUNT][LX_LAYER_NAME_MAX]; } LxLayers;
+/* the project's tags, for the editor's lists. The game itself goes by the text an object carries */
+#define LX_TAGS_MAX 64
+typedef struct LxTags { char name[LX_TAGS_MAX][32]; } LxTags;
 LxLayers *lx_layers(void);                        /* the project's, live: editing it changes the game */
 const char *lx_layer_name(int layer);             /* its name, or "Layer 9" when it has none */
 bool lx_layer_named(int layer);                   /* someone gave it a name */
@@ -1726,6 +1729,7 @@ typedef struct LxBuildSettings {
 typedef struct LxProject {
     char name[LX_NAME_MAX];
     LxLayers layers;
+    LxTags tags;
     char company[LX_NAME_MAX];
     char version[32];
     char root[LX_PATH_MAX];       /* project folder */

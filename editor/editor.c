@@ -364,6 +364,7 @@ void ed_set_scene(LxScene *s, const char *ref) {
     ED.hierarchy_hash = 0;
     ED.inspector_dirty = true;
     ED.expanded_count = 0;
+    ed_tags_learn();
     ed_reset_history();
     lx_gi_reset();
     ed_update_title();

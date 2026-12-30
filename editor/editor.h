@@ -232,7 +232,16 @@ float ed_cutscene_playhead(void);
 void ed_viewport_borrow(float x, float y, float w, float h, LxMat4 view, LxMat4 proj, LxVec3 eye);
 
 /* windows */
-void ed_project_settings(int category);  /* 0 general, 1 graphics, 2 sound, 3 input, 4 platforms */
+void ed_project_settings(int category);  /* 0 general, 1 graphics, 2 sound, 3 input, 4 platforms, 5 physics */
+#define ED_SETTINGS_TAGS 6
+void ed_settings_rebuild(void);
+/* tags_layers.c */
+void ed_tags_learn(void);
+void ed_tag_layer_row(UiNode *body, LxEntity e);
+void ed_tag_layer_button(UiNode *row, UiNode *field, const char *param);
+void ed_tags_layers_page(UiNode *body);
+bool ed_tags_test_pick(int what, const char *text);
+int ed_tags_test_add(int what, const char *text);
 void ed_build_settings(void);
 void ed_about(void);
 void ed_shortcuts_help(void);

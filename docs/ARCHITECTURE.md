@@ -211,3 +211,7 @@ The editor UI is Luxora's own retained-mode toolkit (`editor/ui.c`); no third-pa
 | Android | NativeActivity | Vulkan | AAudio | Android input events |
 
 **Next:** Wayland, WASAPI, PipeWire, swapchain pre-rotation on Android, and ASTC texture compression.
+
+## Tags and layers
+
+One editor for both (`editor/tags_layers.c`): a list each on Project Settings > Tags & Layers, a drop-down each in the Inspector, and a pick button beside graph text fields named Tag... or Layer(s). The project file keeps the lists (`[tags]`, `layer.N`); an object still carries its tag as text and its layer as a number, so scripts and older scenes are unaffected. Tags a scene brings that the list hasn't got join it when the scene opens.

@@ -166,7 +166,7 @@ static const LxFsmActionDesc A_COL_SET = {"Set Collider", "Collider", "Changes a
      PT("Friction", LX_FSM_FLOAT, "", "0 is ice, 1 is rubber"), PT("Bounciness", LX_FSM_FLOAT, "", "0 is dead, 1 is a superball"),
      PIN_OPT("Center", LX_FSM_VEC3), PT("Size", LX_FSM_VEC3, "", "box colliders: the full size"),
      PT("Radius", LX_FSM_FLOAT, "", "sphere and capsule colliders"), PT("Height", LX_FSM_FLOAT, "", "capsule colliders"),
-     PT("Layer", LX_FSM_INT, "", "0..31; which layers collide is set in Physics Settings")},
+     PT("Layer", LX_FSM_INT, "", "0..31, as numbered in Project Settings > Tags & Layers")},
     0, 0, LX_FSM_ONCE, col_set, col_set, NULL};
 
 static void col_get(LxFsmCtx *c) {
