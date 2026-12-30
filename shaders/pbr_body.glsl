@@ -161,7 +161,7 @@ float v_smith(float ndv, float ndl, float a) {
     float gl = ndl / (ndl * (1.0 - k) + k);
     return gv * gl / max(4.0 * ndv * ndl, 1e-4);
 }
-vec3 f_schlick(float vdh, vec3 f0) { return f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0); }
+vec3 f_schlick(float vdh, vec3 f0) { return f0 + (1.0 - f0) * pow(clamp(1.0 - vdh, 0.0, 1.0), 5.0); }   // a hair over 1 (a lamp exactly in line with the eye) made one dead pixel
 
 vec3 brdf(vec3 n, vec3 v, vec3 l, vec3 albedo, float metallic, float rough) {
     vec3 h = normalize(v + l);
