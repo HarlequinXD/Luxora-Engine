@@ -93,9 +93,10 @@ bool lx_platform_init(const LxWindowDesc *d) {
     swa.colormap = XCreateColormap(X.dpy, RootWindow(X.dpy, scr), visual, AllocNone);
     swa.event_mask = ExposureMask | KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                      PointerMotionMask | StructureNotifyMask | FocusChangeMask;
+    swa.background_pixel = 0x1e1f22;   /* dark from the first moment, until the engine draws */
     int w = d->width > 0 ? d->width : 1600, h = d->height > 0 ? d->height : 900;
     X.win = XCreateWindow(X.dpy, RootWindow(X.dpy, scr), 0, 0, (unsigned)w, (unsigned)h, 0, depth,
-                          InputOutput, visual, CWColormap | CWEventMask, &swa);
+                          InputOutput, visual, CWColormap | CWEventMask | CWBackPixel, &swa);
     X.wm_delete = XInternAtom(X.dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(X.dpy, X.win, &X.wm_delete, 1);
     XStoreName(X.dpy, X.win, d->title ? d->title : "Luxora");

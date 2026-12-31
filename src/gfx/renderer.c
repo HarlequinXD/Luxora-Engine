@@ -465,6 +465,63 @@ static bool format_supports(VkFormat f, VkFormatFeatureFlags feats) {
     return (p.optimalTilingFeatures & feats) == feats;
 }
 
+/* ---- what the driver made of the shaders last time, kept on disk: later launches don't build them again ---- */
+static VkPipelineCache g_pipe_cache;
+static size_t g_pipe_cache_saved;
+#define PIPE_CACHE_MAGIC 0x3143584Cu   /* "LXC1" */
+typedef struct PipeCacheHead { uint32_t magic, vendor, device, driver; uint64_t size, sum; } PipeCacheHead;
+static uint64_t pipe_cache_sum(const uint8_t *d, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) h = (h ^ d[i]) * 1099511628211ull;
+    return h;
+}
+static void pipe_cache_path(char *out, size_t cap) {
+    char dir[LX_PATH_MAX];
+    lx_path_join(dir, sizeof dir, lx_home_dir(), ".luxora");
+    lx_mkdir_p(dir);
+    lx_path_join(out, cap, dir, "shaders.cache");
+}
+static PipeCacheHead pipe_cache_head(void) {
+    VkPhysicalDeviceProperties pr;
+    vkGetPhysicalDeviceProperties(R.gpu, &pr);
+    return (PipeCacheHead){PIPE_CACHE_MAGIC, pr.vendorID, pr.deviceID, pr.driverVersion, 0, 0};
+}
+static void pipe_cache_open(void) {
+    char path[LX_PATH_MAX];
+    pipe_cache_path(path, sizeof path);
+    size_t n = 0;
+    char *data = lx_file_read(path, &n);
+    VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    PipeCacheHead want = pipe_cache_head(), have;
+    if (data && n > sizeof have) {   /* whole, and from this very card and driver? a driver may crash on anything else */
+        memcpy(&have, data, sizeof have);
+        const uint8_t *body = (const uint8_t *)data + sizeof have;
+        if (have.magic == want.magic && have.vendor == want.vendor && have.device == want.device && have.driver == want.driver &&
+            have.size == n - sizeof have && have.sum == pipe_cache_sum(body, (size_t)have.size)) {
+            ci.initialDataSize = (size_t)have.size;
+            ci.pInitialData = body;
+        }
+    }
+    g_pipe_cache_saved = ci.initialDataSize;
+    if (vkCreatePipelineCache(R.device, &ci, NULL, &g_pipe_cache) != VK_SUCCESS) g_pipe_cache = VK_NULL_HANDLE;
+    lx_free(data);
+}
+static void pipe_cache_save(void) {
+    size_t n = 0;
+    if (!g_pipe_cache || vkGetPipelineCacheData(R.device, g_pipe_cache, &n, NULL) != VK_SUCCESS || n <= g_pipe_cache_saved) return;
+    uint8_t *data = lx_alloc(sizeof(PipeCacheHead) + n);
+    if (vkGetPipelineCacheData(R.device, g_pipe_cache, &n, data + sizeof(PipeCacheHead)) == VK_SUCCESS) {
+        PipeCacheHead h = pipe_cache_head();
+        h.size = n;
+        h.sum = pipe_cache_sum(data + sizeof h, n);
+        memcpy(data, &h, sizeof h);
+        char path[LX_PATH_MAX];
+        pipe_cache_path(path, sizeof path);
+        if (lx_file_write(path, data, sizeof h + n)) g_pipe_cache_saved = n;
+    }
+    lx_free(data);
+}
+
 static VkShaderModule shader_module(const uint32_t *code, size_t size) {
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = size;
@@ -617,10 +674,47 @@ static VkPipeline pipeline_create(const PipeDesc *d) {
     ci.pDynamicState = &dy;
     ci.layout = d->layout;
     VkPipeline p = VK_NULL_HANDLE;
-    VK_CHECK(vkCreateGraphicsPipelines(R.device, VK_NULL_HANDLE, 1, &ci, NULL, &p));
+    VK_CHECK(vkCreateGraphicsPipelines(R.device, g_pipe_cache, 1, &ci, NULL, &p));
     vkDestroyShaderModule(R.device, vs, NULL);
     if (fs) vkDestroyShaderModule(R.device, fs, NULL);
     return p;
+}
+
+static void fx_ready(void);
+
+/* At launch dozens are needed, all for drawing a world. They are noted down, then built by threads of their own while
+ * the window already draws its 2D side (the project manager needs nothing else). The first picture of a world waits for them. */
+static struct { PipeDesc d; VkPipeline *out; } g_later[64];
+static int g_later_count;
+static volatile long g_later_next;
+static LxThread *g_later_threads[8];
+static int g_later_thread_count;
+static double g_later_start;
+static int pipes_thread(void *arg) {
+    LX_UNUSED(arg);
+    for (long i; (i = lx_atomic_add(&g_later_next, 1) - 1) < g_later_count;) *g_later[i].out = pipeline_create(&g_later[i].d);
+    return 0;
+}
+static void pipes_start(void) {
+    lx_atomic_store(&g_later_next, 0);
+    g_later_start = lx_time();
+    g_later_thread_count = lx_clampi(lx_jobs_thread_count() - 1, 1, (int)(sizeof g_later_threads / sizeof g_later_threads[0]));
+    for (int i = 0; i < g_later_thread_count; i++) g_later_threads[i] = lx_thread_create(pipes_thread, NULL);
+}
+static void pipes_ready(void) {   /* from here on every shader is there (the main thread helps with what is left) */
+    if (!g_later_count) return;
+    pipes_thread(NULL);
+    for (int i = 0; i < g_later_thread_count; i++) lx_thread_join(g_later_threads[i]);
+    g_later_count = g_later_thread_count = 0;
+    R.pbr_var[0][0][0] = R.pbr; R.pbr_var[1][0][0] = R.pbr_mrt; R.pbr_var[2][0][0] = R.pbr_probe;   /* solid, one-sided: the plain ones */
+    fx_ready();
+    LX_INFO("3D shaders ready after %.0f ms", (lx_time() - g_later_start) * 1000);
+    pipe_cache_save();
+}
+static void pipeline_later(VkPipeline *out, const PipeDesc *d) {
+    if (g_later_count == (int)(sizeof g_later / sizeof g_later[0])) { *out = pipeline_create(d); return; }   /* no room: now */
+    g_later[g_later_count].d = *d;
+    g_later[g_later_count++].out = out;
 }
 
 static VkDescriptorSetLayout set_layout(const VkDescriptorSetLayoutBinding *b, uint32_t n) {
@@ -1387,7 +1481,7 @@ static bool lm_comp_init(void) {
     ci.stage.module = shader_module(lx_spv_lm_bake_comp, sizeof lx_spv_lm_bake_comp);
     ci.stage.pName = "main";
     ci.layout = R.lm_pl;
-    VkResult r = vkCreateComputePipelines(R.device, VK_NULL_HANDLE, 1, &ci, NULL, &R.lm_pipe);
+    VkResult r = vkCreateComputePipelines(R.device, g_pipe_cache, 1, &ci, NULL, &R.lm_pipe);
     vkDestroyShaderModule(R.device, ci.stage.module, NULL);
     if (r != VK_SUCCESS) { LX_WARN("Lightmap baking pipeline failed (%d): baking on the CPU", (int)r); R.lm_pipe = VK_NULL_HANDLE; return false; }
     R.lm_set = alloc_set(R.lm_comp_layout);
@@ -1778,16 +1872,15 @@ static void create_static_resources(void) {
     p.fs = lx_spv_pbr_frag; p.fs_size = sizeof lx_spv_pbr_frag;
     p.layout = R.pbr_layout; p.vertex = VTX_MESH; p.color = R.hdr_format; p.depth = R.depth_format;
     p.depth_test = p.depth_write = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL; p.cull = VK_CULL_MODE_BACK_BIT;
-    R.pbr = pipeline_create(&p);
+    pipeline_later(&R.pbr, &p);
     /* probe faces are rendered mirrored (cubemap convention), which flips the triangle winding */
     p.cull = VK_CULL_MODE_FRONT_BIT;
-    R.pbr_probe = pipeline_create(&p);
+    pipeline_later(&R.pbr_probe, &p);
     p.cull = VK_CULL_MODE_BACK_BIT;
     p.fs = lx_spv_pbr_mrt_frag; p.fs_size = sizeof lx_spv_pbr_mrt_frag;
     p.color_count = 4;
-    R.pbr_mrt = pipeline_create(&p);
+    pipeline_later(&R.pbr_mrt, &p);
     /* material variants (see-through pixels, both faces) */
-    R.pbr_var[0][0][0] = R.pbr; R.pbr_var[1][0][0] = R.pbr_mrt; R.pbr_var[2][0][0] = R.pbr_probe;
     for (int kind = 0; kind < 3; kind++)
         for (int cut = 0; cut < 2; cut++)
             for (int two = 0; two < 2; two++) {
@@ -1796,7 +1889,7 @@ static void create_static_resources(void) {
                 if (kind == 1) { p.fs = cut ? lx_spv_pbr_mrt_cut_frag : lx_spv_pbr_mrt_frag; p.fs_size = cut ? sizeof lx_spv_pbr_mrt_cut_frag : sizeof lx_spv_pbr_mrt_frag; }
                 else { p.fs = cut ? lx_spv_pbr_cut_frag : lx_spv_pbr_frag; p.fs_size = cut ? sizeof lx_spv_pbr_cut_frag : sizeof lx_spv_pbr_frag; }
                 p.cull = two ? VK_CULL_MODE_NONE : kind == 2 ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_BACK_BIT;
-                R.pbr_var[kind][cut][two] = pipeline_create(&p);
+                pipeline_later(&R.pbr_var[kind][cut][two], &p);
             }
     /* see-through: after the solid world, tested against its depth, not written; premultiplied colour */
     p.fs = lx_spv_pbr_blend_frag; p.fs_size = sizeof lx_spv_pbr_blend_frag;
@@ -1805,32 +1898,32 @@ static void create_static_resources(void) {
     p.premul = true;
     for (int two = 0; two < 2; two++) {
         p.cull = two ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
-        R.pbr_blend[two] = pipeline_create(&p);
+        pipeline_later(&R.pbr_blend[two], &p);
     }
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_fullscreen_vert; p.vs_size = sizeof lx_spv_fullscreen_vert;
     p.fs = lx_spv_probe_filter_frag; p.fs_size = sizeof lx_spv_probe_filter_frag;
     p.layout = R.filter_layout; p.color = R.hdr_format;
-    R.probe_filter = pipeline_create(&p);
+    pipeline_later(&R.probe_filter, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_fullscreen_vert; p.vs_size = sizeof lx_spv_fullscreen_vert;
     p.fs = lx_spv_ssr_trace_frag; p.fs_size = sizeof lx_spv_ssr_trace_frag;
     p.layout = R.ssr_pipe_layout; p.color = R.hdr_format;
-    R.ssr_trace = pipeline_create(&p);
+    pipeline_later(&R.ssr_trace, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_fullscreen_vert; p.vs_size = sizeof lx_spv_fullscreen_vert;
     p.fs = lx_spv_ssr_composite_frag; p.fs_size = sizeof lx_spv_ssr_composite_frag;
     p.layout = R.ssr_pipe_layout; p.color = R.hdr_format; p.depth = R.depth_format; p.additive = true;
-    R.ssr_composite = pipeline_create(&p);
+    pipeline_later(&R.ssr_composite, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_shadow_vert; p.vs_size = sizeof lx_spv_shadow_vert;
     p.layout = R.shadow_layout; p.vertex = VTX_MESH_POS_ONLY; p.depth = R.depth_format;
     p.depth_test = p.depth_write = true; p.depth_bias = true; p.cull = VK_CULL_MODE_NONE;
-    R.shadow = pipeline_create(&p);
+    pipeline_later(&R.shadow, &p);
     {   /* see-through shadows: the material's colour map (set 0), the light's matrix + the material's alpha numbers */
         VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 80};
         VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -1843,55 +1936,55 @@ static void create_static_resources(void) {
     p.vs = lx_spv_shadow_cut_vert; p.vs_size = sizeof lx_spv_shadow_cut_vert;
     p.fs = lx_spv_shadow_cut_frag; p.fs_size = sizeof lx_spv_shadow_cut_frag;
     p.layout = R.shadow_cut_layout; p.vertex = VTX_MESH;
-    R.shadow_cut = pipeline_create(&p);
+    pipeline_later(&R.shadow_cut, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_sky_vert; p.vs_size = sizeof lx_spv_sky_vert;   /* at the far plane: only where no geometry is */
     p.fs = lx_spv_sky_frag; p.fs_size = sizeof lx_spv_sky_frag;
     p.layout = R.scene_only_layout; p.color = R.hdr_format; p.depth = R.depth_format;
     p.depth_test = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL;
-    R.sky = pipeline_create(&p);
+    pipeline_later(&R.sky, &p);
     p.fs = lx_spv_sky_mrt_frag; p.fs_size = sizeof lx_spv_sky_mrt_frag;
     p.color_count = 4;   /* writes "no reflection" and "no ambient light" into the extra targets */
-    R.sky_mrt = pipeline_create(&p);
+    pipeline_later(&R.sky_mrt, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_precip_vert; p.vs_size = sizeof lx_spv_precip_vert;   /* rain and snow */
     p.fs = lx_spv_precip_frag; p.fs_size = sizeof lx_spv_precip_frag;
     p.layout = R.scene_only_layout; p.color = R.hdr_format; p.depth = R.depth_format;
     p.depth_test = true; p.blend = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL;
-    R.precip = pipeline_create(&p);
+    pipeline_later(&R.precip, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_grid_vert; p.vs_size = sizeof lx_spv_grid_vert;
     p.fs = lx_spv_grid_frag; p.fs_size = sizeof lx_spv_grid_frag;
     p.layout = R.outline_layout;   /* the scene, and the grid's spacing pushed */ p.color = R.hdr_format; p.depth = R.depth_format;
     p.depth_test = true; p.blend = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL;
-    R.grid = pipeline_create(&p);
+    pipeline_later(&R.grid, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_outline_vert; p.vs_size = sizeof lx_spv_outline_vert;
     p.fs = lx_spv_outline_frag; p.fs_size = sizeof lx_spv_outline_frag;
     p.layout = R.outline_layout; p.vertex = VTX_MESH_POS_NORMAL; p.color = R.hdr_format; p.depth = R.depth_format;
     p.depth_test = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL; p.cull = VK_CULL_MODE_FRONT_BIT;
-    R.outline = pipeline_create(&p);
+    pipeline_later(&R.outline, &p);
 
     memset(&p, 0, sizeof p);
     p.vs = lx_spv_fullscreen_vert; p.vs_size = sizeof lx_spv_fullscreen_vert;
     p.fs = lx_spv_tonemap_frag; p.fs_size = sizeof lx_spv_tonemap_frag;
     p.layout = R.post_layout; p.color = VK_FORMAT_R8G8B8A8_UNORM;
-    R.tonemap_ldr = pipeline_create(&p);
+    pipeline_later(&R.tonemap_ldr, &p);
     /* ambient occlusion, bloom, sun shafts */
     p.fs = lx_spv_ao_frag; p.fs_size = sizeof lx_spv_ao_frag; p.color = VK_FORMAT_R8_UNORM;
-    R.ao = pipeline_create(&p);
+    pipeline_later(&R.ao, &p);
     p.fs = lx_spv_bloom_down_frag; p.fs_size = sizeof lx_spv_bloom_down_frag; p.color = R.hdr_format;
-    R.bloom_down = pipeline_create(&p);
+    pipeline_later(&R.bloom_down, &p);
     p.fs = lx_spv_godrays_frag; p.fs_size = sizeof lx_spv_godrays_frag;
-    R.godrays = pipeline_create(&p);
+    pipeline_later(&R.godrays, &p);
     p.fs = lx_spv_bloom_up_frag; p.fs_size = sizeof lx_spv_bloom_up_frag; p.additive = true;
-    R.bloom_up = pipeline_create(&p);
+    pipeline_later(&R.bloom_up, &p);
     p.fs = lx_spv_ao_apply_frag; p.fs_size = sizeof lx_spv_ao_apply_frag; p.depth = R.depth_format;   /* inside the overlay pass */
-    R.ao_apply = pipeline_create(&p);
+    pipeline_later(&R.ao_apply, &p);
 
     /* white + flat normal defaults */
     ImageDesc d = {1, 1, 1, 1, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -1973,12 +2066,15 @@ bool lx_renderer_init(void) {
     R.surface_gen = lx_platform_surface_generation();
     if (!pick_device() || !create_device()) return false;
     if (!create_swapchain()) { LX_ERROR("Could not create the swapchain"); return false; }
+    pipe_cache_open();
     create_static_resources();
     create_swap_pipelines();
     lx_gi_init();
     fx_init();
     gg_init();   /* Live GI's rays on the GPU when compute is there (LUXORA_GI_CPU=1: on the CPU) */
+    pipes_start();
     R.ready = true;
+    LX_INFO("Graphics started in %.0f ms", (lx_time() - R.start_time) * 1000);
     return true;
 }
 
@@ -1988,7 +2084,11 @@ static void release_all_meshes_textures(void);
 
 void lx_renderer_shutdown(void) {
     if (!R.device) return;
+    pipes_ready();   /* closed before the first world was drawn */
     vkDeviceWaitIdle(R.device);
+    pipe_cache_save();   /* and what was only needed later */
+    if (g_pipe_cache) vkDestroyPipelineCache(R.device, g_pipe_cache, NULL);
+    g_pipe_cache = VK_NULL_HANDLE;
     lx_assets_clear();
     release_all_meshes_textures();
     for (int i = 0; i < MAX_UI_TEXTURES; i++)
@@ -2965,7 +3065,7 @@ static VkPipeline gg_pipe(const uint32_t *code, size_t size) {
     ci.stage.pName = "main";
     ci.layout = GG.pl;
     VkPipeline p = VK_NULL_HANDLE;
-    VkResult r = vkCreateComputePipelines(R.device, VK_NULL_HANDLE, 1, &ci, NULL, &p);
+    VkResult r = vkCreateComputePipelines(R.device, g_pipe_cache, 1, &ci, NULL, &p);
     vkDestroyShaderModule(R.device, ci.stage.module, NULL);
     return r == VK_SUCCESS ? p : VK_NULL_HANDLE;
 }
@@ -3662,6 +3762,7 @@ static void sky_fill_ubo(LxScene *s, const LxGraphicsSettings *gs, const LxRende
 void lx_render_scene(LxScene *s, const LxRenderView *view, LxRenderTarget *target) {
     if (s) lx_scene_update_skins(s);   /* skinned meshes follow their bones */
     if (!R.frame_active || !s) return;
+    pipes_ready();
     double t_start = lx_time();
     FrameData *fr = &R.frames[R.frame];
     VkCommandBuffer cmd = fr->cmd;

@@ -910,7 +910,7 @@ static void m_rename(UiNode *n) { LX_UNUSED(n); ed_rename_dialog(ED.selected); }
 static void m_focus(UiNode *n) { LX_UNUSED(n); ed_focus_selected(); }
 static void m_deselect(UiNode *n) { LX_UNUSED(n); ed_select(0); }
 static void m_create(UiNode *n) { ed_create(n->text); }
-static void m_particles(UiNode *n) { ui_close_popups(ED.ui); LxEntity e = ed_create(n->text); if (e) ed_particles_pick(e); }
+static void m_particles(UiNode *n) { LX_UNUSED(n); ui_close_popups(ED.ui);   /* the menu, and n with it, is gone */ LxEntity e = ed_create("Particle System"); if (e) ed_particles_pick(e); }
 static void m_forge_shapes(UiNode *n) { ed_forge_shape_picker_soon(n->x + n->cw / 2, n->y); }
 static void m_play(UiNode *n) { LX_UNUSED(n); if (ED.play == ED_EDIT) ed_play(); else ed_stop(); }
 static void m_pause(UiNode *n) { LX_UNUSED(n); ed_pause(); }

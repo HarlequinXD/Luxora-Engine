@@ -158,21 +158,23 @@ static void fx_init(void) {
     p.layout = FX.layout;
     p.color = p.second = VK_FORMAT_R16G16B16A16_SFLOAT; p.color_count = 2;
     p.fs = lx_spv_fx_soft_frag; p.fs_size = sizeof lx_spv_fx_soft_frag; p.premul = true;
-    FX.pipe[FX_SOFT] = pipeline_create(&p);
+    pipeline_later(&FX.pipe[FX_SOFT], &p);
     p.fs = lx_spv_fx_liquid_frag; p.fs_size = sizeof lx_spv_fx_liquid_frag; p.premul = false; p.sum = true;
-    FX.pipe[FX_LIQUID] = pipeline_create(&p);
+    pipeline_later(&FX.pipe[FX_LIQUID], &p);
     p.sum = false; p.premul = true; p.color_count = 1; p.color = R.hdr_format; p.second = 0;
     p.depth = R.depth_format; p.depth_test = true; p.compare = VK_COMPARE_OP_LESS_OR_EQUAL;
     p.fs = lx_spv_fx_sharp_frag; p.fs_size = sizeof lx_spv_fx_sharp_frag;
-    FX.pipe[FX_SHARP] = pipeline_create(&p);
+    pipeline_later(&FX.pipe[FX_SHARP], &p);
     p.fs = lx_spv_fx_haze_frag; p.fs_size = sizeof lx_spv_fx_haze_frag;
-    FX.pipe[FX_HAZE] = pipeline_create(&p);
+    pipeline_later(&FX.pipe[FX_HAZE], &p);
     p.depth_test = false;
     p.vs = lx_spv_fullscreen_vert; p.vs_size = sizeof lx_spv_fullscreen_vert;
     p.fs = lx_spv_fx_soft_comp_frag; p.fs_size = sizeof lx_spv_fx_soft_comp_frag;
-    FX.pipe[FX_COMP_SOFT] = pipeline_create(&p);
+    pipeline_later(&FX.pipe[FX_COMP_SOFT], &p);
     p.fs = lx_spv_fx_liquid_comp_frag; p.fs_size = sizeof lx_spv_fx_liquid_comp_frag;
-    FX.pipe[FX_COMP_LIQUID] = pipeline_create(&p);
+    pipeline_later(&FX.pipe[FX_COMP_LIQUID], &p);
+}
+static void fx_ready(void) {   /* its shaders are built */
     FX.ready = FX.noise.img && FX.curl.img && FX.quads.buf;
     for (int i = 0; i < FX_PIPES; i++) if (!FX.pipe[i]) FX.ready = false;
     if (!FX.ready) LX_WARN("Particles can't be drawn on this graphics card");

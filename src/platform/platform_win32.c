@@ -14,6 +14,7 @@
 
 static struct {
     HWND hwnd;
+    bool shown;          /* the opening picture is up; from here on the engine paints the window */
     HMODULE libvk;
     PFN_vkGetInstanceProcAddr gipa;
     HCURSOR cursors[7];
@@ -55,6 +56,27 @@ static LxKey map_vk(WPARAM vk) {
 
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+    case WM_ERASEBKGND:   /* only until the engine draws; after that it would flicker while resizing */
+        if (W.shown) return 1;
+        break;
+    case WM_PAINT:
+        if (!W.shown) {   /* waiting for the graphics: say so */
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            RECT r;
+            GetClientRect(h, &r);
+            wchar_t name[256] = L"";
+            GetWindowTextW(h, name, 256);
+            HFONT font = CreateFontW(-28, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI"), old = (HFONT)SelectObject(dc, font);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(150, 152, 158));
+            DrawTextW(dc, name, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, old);
+            DeleteObject(font);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        break;
     case WM_CLOSE:
         if (W.intercept_close) W.close_requested = true;
         else W.quit = true;
@@ -179,6 +201,7 @@ bool lx_platform_init(const LxWindowDesc *d) {
     /* icon resource 1 is embedded by CMake (editor: Luxora icon, games: controller or the project's Icon.ico) */
     wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
     wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    wc.hbrBackground = CreateSolidBrush(RGB(30, 31, 34));   /* dark from the first moment: without a colour of its own a window opens white */
     wc.lpszClassName = L"LuxoraWindow";
     RegisterClassExW(&wc);
 
@@ -209,6 +232,8 @@ bool lx_platform_init(const LxWindowDesc *d) {
     GetDpiForWindowFn gdfw = (GetDpiForWindowFn)GetProcAddress(user32, "GetDpiForWindow");
     g_lx_input.dpi_scale = gdfw ? (float)gdfw(W.hwnd) / 96.0f : 1.0f;
     ShowWindow(W.hwnd, d->maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+    UpdateWindow(W.hwnd);   /* paint it now: the graphics take a moment to start and nothing else would until then */
+    W.shown = true;
     RECT cr;
     GetClientRect(W.hwnd, &cr);
     g_lx_input.width = cr.right - cr.left;
