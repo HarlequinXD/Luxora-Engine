@@ -862,7 +862,8 @@ void lx_remove_component(LxScene *s, LxEntity e, LxComponentBits comp);
 typedef enum LxShotMove {
     LX_SHOT_STILL,              /* the camera stays at A */
     LX_SHOT_MOVE,               /* from A to B: dolly, crane, slide, pan */
-    LX_SHOT_ORBIT               /* round what it looks at, starting from A */
+    LX_SHOT_ORBIT,              /* round what it looks at, starting from A */
+    LX_SHOT_KEYS                /* along its keyframes: position, rotation and lens, each on its own curves */
 } LxShotMove;
 typedef enum LxShotCut {
     LX_CUT_HARD,                /* straight to the next picture */
@@ -873,6 +874,38 @@ typedef struct LxShotPose {
     LxVec3 position, euler;     /* world; degrees, clockwise positive. Cameras look along +Z */
     float lens_mm;              /* focal length on a full-frame film camera: 24 wide, 50 natural, 85 portrait */
 } LxShotPose;
+/* A shot's keyframes. Each row (position, rotation, lens) is a smooth curve through its keys; how fast the camera comes
+ * into and leaves a key is that key's two slopes. */
+enum { LX_SHOT_ROW_POSITION, LX_SHOT_ROW_ROTATION, LX_SHOT_ROW_LENS, LX_SHOT_ROWS };
+#define LX_SHOT_MAX_KEYS 64     /* in a row */
+typedef enum LxShotSlope {
+    LX_SLOPE_SMOOTH,            /* worked out from the keys around it: glides through, eases at the ends */
+    LX_SLOPE_CHORD,             /* v.x times the straight line to the neighbour: 0 stops, 1 is an even speed, 3 rushes */
+    LX_SLOPE_FREE,              /* v, per second: set by hand */
+    LX_SLOPE_HOLD               /* leaving only: stays put until the next key, then jumps */
+} LxShotSlope;
+typedef struct LxShotSide { LxShotSlope kind; LxVec3 v; } LxShotSide;
+typedef struct LxShotKey {
+    float time;                 /* seconds into the shot */
+    LxVec3 v;                   /* position; degrees; or the lens in x */
+    LxShotSide in, out;
+} LxShotKey;
+typedef struct LxShotRow { int count; LxShotKey keys[LX_SHOT_MAX_KEYS]; } LxShotRow;
+
+/* the shot preset it was made with, and who it films: changing one of these films it again */
+typedef struct LxShotSetup {
+    char preset[LX_NAME_MAX];   /* "" = the shot is all your own */
+    char subject[LX_NAME_MAX], partner[LX_NAME_MAX];   /* objects; "" = the spot kept below */
+    LxVec3 at, partner_at;      /* where they stand */
+    float height;               /* the subject's, metres */
+    float front;                /* which way the subject faces, degrees clockwise from +Z */
+    float size;                 /* 1 = as designed, 2 = from twice as far */
+    float turn;                 /* degrees round the subject */
+    bool flip;                  /* mirrored, left for right */
+    bool placed;                /* at, height and front have been worked out */
+    bool changed;               /* edited by hand since */
+} LxShotSetup;
+
 typedef struct LxShot {
     char name[LX_NAME_MAX];
     float length;               /* seconds */
@@ -883,10 +916,13 @@ typedef struct LxShot {
     char look_at[LX_NAME_MAX];  /* the object it keeps in frame, "" = none */
     LxVec3 look_offset;
     bool follow;                /* the camera travels with that object */
+    bool look_free;             /* look_at is only travelled with: the camera aims by its own rotation */
     LxVec3 follow_from;         /* where the object was when Follow was switched on */
     float shake;                /* 0..1: handheld */
     LxShotCut cut;              /* how the film gets into this shot */
     float cut_time;             /* seconds */
+    LxShotRow rows[LX_SHOT_ROWS];   /* LX_SHOT_KEYS */
+    LxShotSetup setup;
 } LxShot;
 
 typedef enum LxCutTrackKind { LX_TRACK_MOVE, LX_TRACK_ANIMATION, LX_TRACK_SOUND, LX_TRACK_SUBTITLE } LxCutTrackKind;
@@ -959,6 +995,27 @@ LxCutscene *lx_get_cutscene(LxScene *s, LxEntity e);
 #define LX_CUTSCENE_CAMERA_REST (-1000)                  /* a film camera's priority while it isn't filming: below the game's */
 LxEntity lx_spawn_cutscene(LxScene *s, const char *name, LxVec3 pos);   /* a cutscene rig: the object with the film, its camera under it */
 LxEntity lx_cutscene_camera(LxScene *s, LxEntity e);     /* the rig's camera, 0 = none (one is made while it plays) */
+/* keyframed shots (src/cutscene/shot_keys.c) */
+LxShotPose lx_shot_pose(const LxShot *h, float t);       /* where its keys have the camera `t` seconds in (before Look At, Travel With It and Handheld) */
+LxVec3 lx_shot_row_at(const LxShotRow *r, float t, LxVec3 *per_second);   /* one row's value, and how fast it changes (may be NULL) */
+void lx_shot_slopes(const LxShotRow *r, int key, LxVec3 *in, LxVec3 *out);   /* a key's slopes, worked out */
+int lx_shot_set_key(LxShot *h, int row, float t, LxVec3 v);   /* adds one, or changes the one there; its index, -1 = the row is full */
+void lx_shot_remove_key(LxShot *h, int row, int key);
+void lx_shot_to_keys(LxScene *s, LxShot *h);             /* turns a still, move or orbit into keyframes that look the same */
+void lx_shot_from_keys(LxShot *h);                       /* ...and back: A and B become its first and last */
+void lx_shot_fit(LxShot *h, const float *times, const LxShotPose *poses, int count, float position_error, float degrees_error);   /* the fewest keys that follow a recording */
+void lx_shot_stretch(LxShot *h, float by);               /* the same movement, `by` times as long */
+/* the shot library (src/cutscene/shot_presets.c): film shots that arrange themselves round a subject */
+int lx_shot_preset_count(void);
+int lx_shot_preset_find(const char *name);               /* -1 = no such shot */
+const char *lx_shot_preset_name(int i);
+const char *lx_shot_preset_group(int i);
+const char *lx_shot_preset_about(int i);
+float lx_shot_preset_seconds(int i);
+int lx_shot_preset_people(int i);                        /* 1, or 2 for conversations */
+bool lx_shot_preset_walks(int i);                        /* made for a subject on the move: the camera travels with it */
+void lx_shot_place(LxScene *s, LxShot *h, const LxShotPose *from);   /* works out where h->setup's people stand, seen from `from` */
+bool lx_shot_use_preset(LxScene *s, LxShot *h, int preset, float film_aspect);   /* h->setup says who; keeps its length. s may be NULL */
 void lx_cutscene_play(LxScene *s, LxEntity e);           /* from the start; another one that is playing stops */
 void lx_cutscene_stop(LxScene *s, LxEntity e);           /* the picture goes back to the game at once */
 void lx_cutscene_skip(LxScene *s, LxEntity e);           /* to the end: everything finishes where it would have */

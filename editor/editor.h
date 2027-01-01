@@ -222,6 +222,12 @@ LxEntity ed_particles_create(void);
 void ed_particles_open_layer(int layer);
 void ed_particles_test(const char *what, const char *arg);
 void ed_particles_sheet(const char *spec);             /* screenshots */
+/* shot_library.c: the shot presets as moving pictures */
+void ed_shots_pick(const char *current, void (*done)(int preset, bool its_length));
+void ed_shots_picture(UiNode *img, int preset, bool lively);
+void ed_shots_render(void);
+void ed_shots_shutdown(void);
+void ed_shots_sheet(const char *spec);
 LxEntity ed_cutscene_create(void);           /* the rig (Create > Cutscene) */
 void ed_cutscene_open(LxEntity e);
 void ed_cutscene_render(void);

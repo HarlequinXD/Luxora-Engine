@@ -334,6 +334,7 @@ void ed_close_project(void) {
     ed_thumbs_shutdown();
     ed_cutscene_shutdown();
     ed_particles_shutdown();
+    ed_shots_shutdown();
     ed_previews_shutdown();   /* the thumbnails were of this project's assets */
     lx_assets_clear();
     lx_gi_reset();

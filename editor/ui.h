@@ -232,6 +232,7 @@ void ui_draw_triangle(UiCtx *ui, float x0, float y0, float x1, float y1, float x
 void ui_draw_circle(UiCtx *ui, float cx, float cy, float r, uint32_t color, int segments);
 void ui_draw_ring(UiCtx *ui, float cx, float cy, float r, float thickness, uint32_t color, int segments);
 void ui_draw_image(UiCtx *ui, uint32_t texture, float x, float y, float w, float h);
+void ui_draw_image_tinted(UiCtx *ui, uint32_t texture, float x, float y, float w, float h, uint32_t tint);   /* its alpha fades the picture */
 void ui_draw_icon(UiCtx *ui, UiIcon icon, float x, float y, float size, uint32_t color);
 void ui_push_clip(UiCtx *ui, float x, float y, float w, float h);
 void ui_pop_clip(UiCtx *ui);

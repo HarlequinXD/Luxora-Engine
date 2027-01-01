@@ -222,6 +222,7 @@ int main(int argc, char **argv) {
         if (pick && !strcmp(pick, "pick")) ed_particles_pick(e);
         if (pick && !strcmp(pick, "open")) ed_particles_open_layer(0);
     }
+    if (ED.has_project && ED.scene && getenv("LUXORA_SHOT_SHEET")) ed_shots_sheet(getenv("LUXORA_SHOT_SHEET"));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_FX_SHEET")) ed_particles_sheet(getenv("LUXORA_FX_SHEET"));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_FORGE_BEVEL")) ed_forge_demo(atoi(getenv("LUXORA_FORGE_BEVEL")));   /* screenshots */
     if (ED.has_project && ED.scene && getenv("LUXORA_CUTSCENE")) {   /* screenshots: a sample film in the Cutscene workspace; "<mode 0..2>[,<seconds>]" */
@@ -232,6 +233,13 @@ int main(int argc, char **argv) {
             ed_cutscene_test("mode", (float)atoi(getenv("LUXORA_CUTSCENE")));
             const char *at = strchr(getenv("LUXORA_CUTSCENE"), ',');
             if (at) ed_cutscene_test("time", (float)atof(at + 1));
+            char todo[512];   /* LUXORA_CUTSCENE_DO="shot=1;preset=27;curves=0": ed_cutscene_test's, one after another */
+            lx_strcpy(todo, sizeof todo, getenv("LUXORA_CUTSCENE_DO") ? getenv("LUXORA_CUTSCENE_DO") : "");
+            for (char *w = strtok(todo, ";"); w; w = strtok(NULL, ";")) {
+                char *eq = strchr(w, '=');
+                if (eq) *eq = 0;
+                ed_cutscene_test(w, eq ? (float)atof(eq + 1) : 0);
+            }
         }
     }
     if (auto_play && ED.has_project) ed_play();
@@ -271,6 +279,7 @@ int main(int argc, char **argv) {
             ED.in_frame = true;
             if (ED.mode == ED_MODE_EDITOR) ed_render();
             ed_particles_render();
+            ed_shots_render();
             ed_previews_render();   /* asset thumbnails, after the real views */
             ed_chrome_frame_before_ui();
             ui_frame(ED.ui, ED.dt, lx_v4(0.1f, 0.1f, 0.11f, 1));

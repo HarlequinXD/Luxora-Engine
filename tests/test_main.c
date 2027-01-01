@@ -4895,6 +4895,179 @@ static void test_cutscene(void) {
     lx_scene_destroy(s);
 }
 
+/* ---------------- keyframed shots and the shot library ---------------- */
+static float seen_width(const LxShotPose *p, LxVec3 at) { return 2 * lx_len3(lx_sub3(at, p->position)) * tanf(lx_lens_to_fov(p->lens_mm) * 0.5f * LX_DEG2RAD); }
+static void test_shot_keys(void) {
+    printf("keyframed shots\n");
+    LxScene *s = lx_scene_create_default("Film");
+    LxCutscene *c = lx_add_cutscene(s, lx_entity_create(s, "Opening"));
+    LxShotPose p = {{0, 2, -10}, {0, 0, 0}, 50};
+    lx_cutscene_add_shot(c, -1, &p);
+    LxShot *h = &c->shots[0];
+    h->length = 4;
+    lx_shot_to_keys(s, h);
+    CHECK(h->move == LX_SHOT_KEYS && h->rows[0].count == 1 && h->rows[1].count == 1 && h->rows[2].count == 1, "a still becomes one keyframe");
+    CHECK(lx_shot_set_key(h, 0, 2, lx_v3(4, 2, -10)) == 1 && lx_shot_set_key(h, 0, 1, lx_v3(1, 2, -10)) == 1 && h->rows[0].count == 3, "keyframes go in by time");
+    CHECK(lx_shot_set_key(h, 0, 1.002f, lx_v3(2, 2, -10)) == 1 && h->rows[0].count == 3, "...and replace the one at that moment");
+    LxShotPose q = lx_shot_pose(h, 1);
+    CHECK(NEAR(q.position.x, 2, 1e-4f) && NEAR(lx_shot_pose(h, 9).position.x, 4, 1e-4f) && NEAR(lx_shot_pose(h, 0).position.x, 0, 1e-4f), "the camera is exactly where its keyframes say");
+    LxVec3 in, out, per;
+    lx_shot_slopes(&h->rows[0], 1, &in, &out);
+    CHECK(NEAR(in.x, 2, 1e-4f) && NEAR(out.x, 2, 1e-4f), "it glides through a keyframe without slowing");
+    lx_shot_row_at(&h->rows[0], 0.0001f, &per);
+    CHECK(lx_len3(per) < 0.01f, "...and starts gently");
+    lx_shot_set_key(h, 0, 3, lx_v3(4, 2, -10));
+    bool stays = true;
+    for (int i = 0; i <= 20; i++) stays &= NEAR(lx_shot_pose(h, 2 + 0.05f * (float)i).position.x, 4, 1e-4f);
+    CHECK(stays, "two keyframes in one place hold it still between them");
+    h->rows[0].keys[0].out.kind = LX_SLOPE_HOLD;
+    CHECK(NEAR(lx_shot_pose(h, 0.99f).position.x, 0, 1e-5f) && NEAR(lx_shot_pose(h, 1.0f).position.x, 2, 1e-4f), "hold waits, then jumps");
+    h->rows[0].keys[0].out = (LxShotSide){LX_SLOPE_CHORD, {1, 0, 0}};
+    h->rows[0].keys[1].in = (LxShotSide){LX_SLOPE_CHORD, {1, 0, 0}};
+    CHECK(NEAR(lx_shot_pose(h, 0.25f).position.x, 0.5f, 1e-4f) && NEAR(lx_shot_pose(h, 0.75f).position.x, 1.5f, 1e-4f), "constant speed is constant");
+    lx_shot_set_key(h, 1, 0, lx_v3(0, 170, 0));
+    lx_shot_set_key(h, 1, 2, lx_v3(0, -170, 0));
+    CHECK(NEAR(lx_shot_pose(h, 1).euler.y, 180, 1e-3f), "turning past 180 goes the short way");
+    LxShotPose mid = lx_shot_pose(h, 1.3f);
+    h->rows[0].keys[1].out = (LxShotSide){LX_SLOPE_FREE, {1, 0.5f, 0}};
+    LxShotPose free1 = lx_shot_pose(h, 1.3f);
+    CHECK(fabsf(free1.position.y - mid.position.y) > 0.01f, "a slope set by hand bends the curve");
+    lx_shot_stretch(h, 2);
+    CHECK(NEAR(lx_shot_pose(h, 2.6f).position.y, free1.position.y, 1e-3f) && NEAR(lx_shot_pose(h, 2.6f).position.x, free1.position.x, 1e-3f), "stretched, it does the same more slowly");
+    /* saving */
+    h->look_free = true;
+    lx_strcpy(h->look_at, sizeof h->look_at, "Cube");
+    h->setup = (LxShotSetup){"Slow Push In", "Cube", "", {1, 2, 3}, {4, 5, 6}, 1.5f, 30, 1.2f, -40, true, true, true};
+    char *was = lx_scene_serialize(s);
+    LxScene *s2 = lx_scene_deserialize(was);
+    char *now = lx_scene_serialize(s2);
+    CHECK(strstr(was, "cut.shot.key") && !strcmp(was, now), "keyframes and presets save and load unchanged");
+    lx_free(now);
+    lx_free(was);
+    lx_scene_destroy(s2);
+    /* turning the other moves into keyframes */
+    LxEntity cube = lx_entity_find(s, "Cube");
+    for (int m = 0; m < 12; m++) {
+        lx_cutscene_add_shot(c, -1, &p);
+        LxShot *k = &c->shots[c->shot_count - 1];
+        k->length = 3;
+        k->move = m % 2 ? LX_SHOT_ORBIT : LX_SHOT_MOVE;
+        k->ease = m / 2;
+        k->orbit = 200;
+        k->a = (LxShotPose){{3, 2, -5}, {5, 10, 4}, 35};
+        k->b = (LxShotPose){{-4, 3, -2}, {-5, 80, -6}, 90};
+        if (m == 3 || m == 6) lx_strcpy(k->look_at, sizeof k->look_at, "Cube");
+        LxCutsceneFrame f[31];
+        float start = lx_cutscene_shot_start(c, c->shot_count - 1), worst = 0, turned = 0;
+        for (int i = 0; i <= 30; i++) lx_cutscene_evaluate(s, c, start + 2.999f * (float)i / 30, &f[i]);
+        lx_shot_to_keys(s, k);
+        for (int i = 0; i <= 30; i++) {
+            LxCutsceneFrame g;
+            lx_cutscene_evaluate(s, c, start + 2.999f * (float)i / 30, &g);
+            worst = lx_maxf(worst, lx_len3(lx_sub3(f[i].position, g.position)));
+            turned = lx_maxf(turned, 1 - fabsf(lx_dot3(lx_quat_rotate(f[i].rotation, lx_v3(0, 0, 1)), lx_quat_rotate(g.rotation, lx_v3(0, 0, 1)))));
+        }
+        CHECK(worst < 0.05f && turned < 2e-4f && k->rows[0].count <= 40, "move %d becomes keyframes that look the same (%.3f m off, %d keys)", m, (double)worst, k->rows[0].count);
+    }
+    /* a recording */
+    enum { N = 400 };
+    static float t[N];
+    static LxShotPose r[N];
+    for (int i = 0; i < N; i++) {
+        t[i] = 6.0f * (float)i / (N - 1);
+        r[i] = (LxShotPose){{sinf(t[i]) * 3, 1.7f + 0.3f * sinf(t[i] * 2), t[i]}, {3 * sinf(t[i]), 40 * t[i], 0}, 35};
+    }
+    lx_cutscene_add_shot(c, -1, &p);
+    h = &c->shots[c->shot_count - 1];
+    h->move = LX_SHOT_KEYS;
+    h->length = 6;
+    lx_shot_fit(h, t, r, N, 0.035f, 0.5f);
+    float off = 0;
+    for (int i = 0; i < N; i++) off = lx_maxf(off, lx_len3(lx_sub3(lx_shot_pose(h, t[i]).position, r[i].position)));
+    CHECK(h->rows[0].count <= 14 && off < 0.06f && h->rows[2].count == 1, "six seconds of flying become a few keyframes (%d, %.3f m off)", h->rows[0].count, (double)off);
+    for (int i = 0; i < 300; i++) lx_shot_set_key(h, 0, (float)i * 0.02f, lx_v3((float)i, 0, 0));
+    CHECK(h->rows[0].count == LX_SHOT_MAX_KEYS && lx_shot_set_key(h, 0, 99, lx_v3(0, 0, 0)) == -1, "a full row takes no more");
+    for (int i = 0; i < 300; i++) lx_shot_remove_key(h, 0, 0);
+    CHECK(h->rows[0].count == 0, "keyframes can all go");
+
+    /* the library: every shot, round the cube, a tall one and a tiny one */
+    printf("the shot library\n");
+    CHECK(lx_shot_preset_count() >= 140, "%d shots", lx_shot_preset_count());
+    for (int i = 0; i < lx_shot_preset_count(); i++) for (int k = 0; k < i; k++) CHECK(strcmp(lx_shot_preset_name(i), lx_shot_preset_name(k)), "%s is there once", lx_shot_preset_name(i));
+    static const float TALL[3] = {1.8f, 0.3f, 12};
+    int bad = 0, most = 0;
+    for (int i = 0; i < lx_shot_preset_count(); i++)
+        for (int k = 0; k < 3; k++) {
+            lx_cutscene_add_shot(c, -1, &p);
+            h = &c->shots[c->shot_count - 1];
+            h->length = lx_shot_preset_seconds(i);
+            h->setup.at = lx_v3(20, 1, -7);
+            h->setup.height = TALL[k];
+            h->setup.front = 77;
+            h->setup.placed = true;
+            h->setup.partner_at = lx_v3(20, 1, -7 + TALL[k]);
+            bool ok = lx_shot_use_preset(NULL, h, i, 2.39f) && h->length >= 0.5f && lx_shot_preset_about(i)[0];
+            bool faces = false;
+            LxVec3 body = lx_add3(h->setup.at, lx_v3(0, TALL[k] * 0.6f, 0)), mate = lx_add3(h->setup.partner_at, lx_v3(0, TALL[k] * 0.6f, 0));
+            LxShotPose last = {{0, 0, 0}, {0, 0, 0}, 0};
+            for (int j = 0; j <= 60; j++) {
+                LxShotPose a = h->move == LX_SHOT_KEYS ? lx_shot_pose(h, h->length * (float)j / 60) : h->a;
+                ok &= isfinite(a.position.x + a.position.y + a.position.z + a.euler.x + a.euler.y + a.euler.z) && a.lens_mm >= 8 && a.lens_mm <= 400;
+                ok &= a.position.y > h->setup.at.y - 0.02f * TALL[k];   /* above the ground */
+                LxVec3 look = lx_quat_rotate(lx_quat_euler_deg(a.euler), lx_v3(0, 0, 1));
+                float cone = cosf(lx_minf(lx_lens_to_fov(a.lens_mm) * 1.1f, 85) * LX_DEG2RAD) - 0.12f;
+                faces |= lx_dot3(look, lx_norm3(lx_sub3(body, a.position))) > cone || lx_dot3(look, lx_norm3(lx_sub3(lx_add3(h->setup.at, lx_v3(0, TALL[k] * 0.93f, 0)), a.position))) > cone || lx_dot3(look, lx_norm3(lx_sub3(mate, a.position))) > cone;
+                if (j) ok &= lx_len3(lx_sub3(a.position, last.position)) < 9 * TALL[k] && fabsf(a.euler.y - last.euler.y) < 60;   /* no jumps */
+                last = a;
+            }
+            for (int r1 = 0; r1 < LX_SHOT_ROWS; r1++) most = lx_maxi(most, h->rows[r1].count);
+            if (!ok || !faces) { bad++; printf("    %s, %.1f m: %s\n", lx_shot_preset_name(i), (double)TALL[k], ok ? "never sees its subject" : "broken"); }
+            lx_cutscene_remove_shot(c, c->shot_count - 1);
+        }
+    CHECK(bad == 0, "every shot in the library is sound, for a person, a mouse and a giant");
+    CHECK(most <= 24, "...with few keyframes (at most %d)", most);
+    /* arranged round something in the scene */
+    lx_cutscene_add_shot(c, -1, &p);
+    h = &c->shots[c->shot_count - 1];
+    lx_strcpy(h->setup.subject, LX_NAME_MAX, "Cube");
+    LxShotPose from = {{0, 1, -8}, {0, 0, 0}, 35};
+    lx_shot_place(s, h, &from);
+    LxVec3 cp = lx_entity_world_position(s, cube);
+    CHECK(h->setup.placed && NEAR(h->setup.at.x, cp.x, 0.01f) && NEAR(h->setup.height, 1, 0.1f), "it knows where the cube stands and how big it is");
+    lx_shot_use_preset(s, h, lx_shot_preset_find("Full Shot"), 0);
+    float one = seen_width(&h->a, cp);
+    h->setup.size = 2;
+    lx_shot_use_preset(s, h, lx_shot_preset_find("Full Shot"), 0);
+    CHECK(one > 1 && one < 2.5f && NEAR(seen_width(&h->a, cp) / one, 2, 0.1f), "Distance 2 takes in twice as much");
+    CHECK(h->a.position.z < cp.z, "a thing is filmed from the side it was seen from");
+    LxShotPose left = h->a;
+    h->setup.flip = true;
+    lx_shot_use_preset(s, h, lx_shot_preset_find("Full Shot"), 0);
+    CHECK(NEAR(h->a.position.x - cp.x, cp.x - left.position.x, 0.02f), "Mirror swaps left and right");
+    LxEntity wall = lx_spawn_primitive(s, LX_PRIM_CUBE, "Wall", lx_add3(cp, lx_v3(0, 0, -1.6f)));
+    lx_entity_set_scale(s, wall, lx_v3(9, 9, 0.1f));
+    lx_scene_update_transforms(s);
+    lx_shot_use_preset(s, h, lx_shot_preset_find("Full Shot"), 0);
+    CHECK(h->a.position.z > cp.z - 1.6f && h->a.lens_mm < left.lens_mm, "a wall in the way: closer, with a wider lens");
+    lx_entity_destroy(s, wall);
+    h->setup = (LxShotSetup){{0}};
+    from = (LxShotPose){lx_add3(cp, lx_v3(0, 0, -5)), {0, 0, 0}, 35};
+    lx_shot_place(s, h, &from);
+    CHECK(!strcmp(h->setup.subject, "Cube"), "with nobody chosen, it films what is in the middle of the picture");
+    h->setup = (LxShotSetup){{0}};
+    lx_strcpy(h->setup.subject, LX_NAME_MAX, "Cube");
+    lx_shot_place(s, h, &from);
+    lx_shot_use_preset(s, h, lx_shot_preset_find("Walk Beside"), 0);
+    float begin = lx_cutscene_shot_start(c, c->shot_count - 1);
+    LxCutsceneFrame f0, f1;
+    lx_cutscene_evaluate(s, c, begin + 1, &f0);
+    lx_entity_set_position(s, cube, lx_add3(lx_entity_position(s, cube), lx_v3(2, 0, 3)));
+    lx_scene_update_transforms(s);
+    lx_cutscene_evaluate(s, c, begin + 1, &f1);
+    CHECK(NEAR(f1.position.x - f0.position.x, 2, 1e-3f) && NEAR(f1.position.z - f0.position.z, 3, 1e-3f) && fabsf(lx_quat_rotate(f0.rotation, lx_v3(0, 0, 1)).x - lx_quat_rotate(f1.rotation, lx_v3(0, 0, 1)).x) < 1e-4f, "a walking shot travels with its subject and keeps its framing");
+    lx_scene_destroy(s);
+}
+
 #define RUN(fn) do { const char *only_ = getenv("LUXORA_TEST"); if (!only_ || strstr(#fn, only_)) fn(); } while (0)
 int main(void) {
     lx_jobs_init(0);
@@ -4975,6 +5148,7 @@ int main(void) {
     RUN(test_forge);
     RUN(test_particles);
     RUN(test_cutscene);
+    RUN(test_shot_keys);
     RUN(test_bake_volumes);
     RUN(test_gi_sky_calibration);
     RUN(test_acoustics);

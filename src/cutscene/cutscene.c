@@ -118,6 +118,7 @@ int lx_cutscene_add_shot(LxCutscene *c, int at, const LxShotPose *pose) {
     if (pose) sh.a = *pose;
     if (!(sh.a.lens_mm > 0)) sh.a.lens_mm = 35;
     sh.b = sh.a;
+    sh.setup.size = 1;
     /* "Shot 4": the first number not in use */
     for (int n = c->shot_count + 1;; n++) {
         snprintf(sh.name, sizeof sh.name, "Shot %d", n);
@@ -226,6 +227,24 @@ void lx_cutscene_write(LxStrBuf *sb, const LxCutscene *c) {
         if (text[0]) {
             lx_sb_printf(sb, "cut.shot.look = %s\ncut.shot.look_offset = %.6g %.6g %.6g\n", text, h->look_offset.x, h->look_offset.y, h->look_offset.z);
             if (h->follow) lx_sb_printf(sb, "cut.shot.follow = %.6g %.6g %.6g\n", h->follow_from.x, h->follow_from.y, h->follow_from.z);
+            if (h->look_free) lx_sb_printf(sb, "cut.shot.look_free = 1\n");
+        }
+        for (int r = 0; h->move == LX_SHOT_KEYS && r < LX_SHOT_ROWS; r++)
+            for (int k = 0; k < h->rows[r].count; k++) {
+                const LxShotKey *q = &h->rows[r].keys[k];
+                lx_sb_printf(sb, "cut.shot.key = %d %.6g %.6g %.6g %.6g %d %.6g %.6g %.6g %d %.6g %.6g %.6g\n", r, q->time, q->v.x, q->v.y, q->v.z,
+                             (int)q->in.kind, q->in.v.x, q->in.v.y, q->in.v.z, (int)q->out.kind, q->out.v.x, q->out.v.y, q->out.v.z);
+            }
+        const LxShotSetup *u = &h->setup;
+        one_line(text, sizeof text, u->preset);
+        if (text[0]) {
+            lx_sb_printf(sb, "cut.shot.preset = %s\n", text);
+            one_line(text, sizeof text, u->subject);
+            if (text[0]) lx_sb_printf(sb, "cut.shot.subject = %s\n", text);
+            one_line(text, sizeof text, u->partner);
+            if (text[0]) lx_sb_printf(sb, "cut.shot.partner = %s\n", text);
+            lx_sb_printf(sb, "cut.shot.setup = %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %d %d %d\n", u->at.x, u->at.y, u->at.z, u->partner_at.x,
+                         u->partner_at.y, u->partner_at.z, u->height, u->front, u->size, u->turn, u->flip, u->placed, u->changed);
         }
     }
     for (int i = 0; i < c->track_count; i++) {
@@ -279,7 +298,7 @@ void lx_cutscene_read(LxCutscene *c, const char *f, const char *v) {
         h = &c->shots[i];
         sscanf(v, "%f %d %d %f %f %d %f", &h->length, &move, &h->ease, &h->orbit, &h->shake, &cut, &h->cut_time);
         h->length = sane(h->length, 0.1f, 3600, 3);
-        h->move = move >= 0 && move <= LX_SHOT_ORBIT ? (LxShotMove)move : LX_SHOT_STILL;
+        h->move = move >= 0 && move <= LX_SHOT_KEYS ? (LxShotMove)move : LX_SHOT_STILL;
         h->ease = h->ease >= 0 && h->ease <= LX_EASE_BOUNCE_OUT ? h->ease : LX_EASE_IN_OUT;
         h->orbit = sane(h->orbit, -3600, 3600, 60);
         h->shake = sane(h->shake, 0, 1, 0);
@@ -291,7 +310,40 @@ void lx_cutscene_read(LxCutscene *c, const char *f, const char *v) {
     else if (h && !strcmp(f, "shot.look")) lx_strcpy(h->look_at, sizeof h->look_at, v);
     else if (h && !strcmp(f, "shot.look_offset")) h->look_offset = sane3(lx_parse_vec3(v));
     else if (h && !strcmp(f, "shot.follow")) { h->follow = true; h->follow_from = sane3(lx_parse_vec3(v)); }
-    else if (!strcmp(f, "track")) {
+    else if (h && !strcmp(f, "shot.look_free")) h->look_free = lx_parse_bool(v);
+    else if (h && !strcmp(f, "shot.key")) {
+        LxShotKey k;
+        memset(&k, 0, sizeof k);
+        int row = -1, in = 0, out = 0;
+        sscanf(v, "%d %f %f %f %f %d %f %f %f %d %f %f %f", &row, &k.time, &k.v.x, &k.v.y, &k.v.z, &in, &k.in.v.x, &k.in.v.y, &k.in.v.z, &out, &k.out.v.x,
+               &k.out.v.y, &k.out.v.z);
+        if (row < 0 || row >= LX_SHOT_ROWS || h->rows[row].count >= LX_SHOT_MAX_KEYS) return;
+        k.time = sane(k.time, 0, 3600, 0);
+        k.v = sane3(k.v);
+        if (row == LX_SHOT_ROW_LENS) k.v = lx_v3(sane(k.v.x, 4, 800, 35), 0, 0);
+        k.in.kind = in >= 0 && in < LX_SLOPE_HOLD ? (LxShotSlope)in : LX_SLOPE_SMOOTH;
+        k.out.kind = out >= 0 && out <= LX_SLOPE_HOLD ? (LxShotSlope)out : LX_SLOPE_SMOOTH;
+        k.in.v = sane3(k.in.v);
+        k.out.v = sane3(k.out.v);
+        LxShotRow *w = &h->rows[row];
+        if (w->count && k.time <= w->keys[w->count - 1].time + 1e-4f) return;   /* saved in order */
+        w->keys[w->count++] = k;
+    } else if (h && !strcmp(f, "shot.preset")) lx_strcpy(h->setup.preset, LX_NAME_MAX, v);
+    else if (h && !strcmp(f, "shot.subject")) lx_strcpy(h->setup.subject, LX_NAME_MAX, v);
+    else if (h && !strcmp(f, "shot.partner")) lx_strcpy(h->setup.partner, LX_NAME_MAX, v);
+    else if (h && !strcmp(f, "shot.setup")) {
+        LxShotSetup *u = &h->setup;
+        int flip = 0, placed = 0, own = 0;
+        sscanf(v, "%f %f %f %f %f %f %f %f %f %f %d %d %d", &u->at.x, &u->at.y, &u->at.z, &u->partner_at.x, &u->partner_at.y, &u->partner_at.z, &u->height,
+               &u->front, &u->size, &u->turn, &flip, &placed, &own);
+        u->at = sane3(u->at);
+        u->partner_at = sane3(u->partner_at);
+        u->height = sane(u->height, 0.05f, 1000, 1.8f);
+        u->front = sane(u->front, -3600, 3600, 0);
+        u->size = sane(u->size, 0.1f, 10, 1);
+        u->turn = sane(u->turn, -360, 360, 0);
+        u->flip = flip != 0; u->placed = placed != 0; u->changed = own != 0;
+    } else if (!strcmp(f, "track")) {
         int kind = 0, muted = 0;
         sscanf(v, "%d %d", &kind, &muted);
         if (kind < 0 || kind > LX_TRACK_SUBTITLE) kind = LX_TRACK_MOVE;
@@ -382,7 +434,8 @@ static Cam cam_mix(Cam a, Cam b, float k) {
 /* the shot's camera `t` seconds into it (past its end: where it finished, still hand-held) */
 static Cam shot_cam(LxScene *s, const LxShot *h, float t) {
     float k = lx_ease((LxEase)h->ease, lx_clampf(h->length > 0 ? t / h->length : 1, 0, 1));
-    Cam a = cam_of(&h->a), c = a;
+    LxShotPose keyed = h->move == LX_SHOT_KEYS ? lx_shot_pose(h, t) : h->a;
+    Cam a = cam_of(&keyed), c = a;
     LxEntity target = find_object(s, h->look_at);
     LxVec3 at = lx_v3(0, 0, 0), shift = lx_v3(0, 0, 0);
     if (target) {
@@ -390,8 +443,8 @@ static Cam shot_cam(LxScene *s, const LxShot *h, float t) {
         if (h->follow) shift = lx_sub3(at, h->follow_from);
         at = lx_add3(at, h->look_offset);
     }
-    float roll = h->a.euler.z;
-    c.lens = lx_lerpf(a.lens, h->b.lens_mm, h->move == LX_SHOT_STILL ? 0 : k);
+    float roll = keyed.euler.z;
+    if (h->move == LX_SHOT_MOVE || h->move == LX_SHOT_ORBIT) c.lens = lx_lerpf(a.lens, h->b.lens_mm, k);
     if (h->move == LX_SHOT_MOVE) {
         c = cam_mix(a, cam_of(&h->b), k);
         roll = lx_lerpf(roll, h->b.euler.z, k);
@@ -403,7 +456,7 @@ static Cam shot_cam(LxScene *s, const LxShot *h, float t) {
         c.pos = lx_add3(centre, lx_quat_rotate(turn, lx_sub3(c.pos, centre)));
         c.rot = lx_quat_norm(lx_quat_mul(turn, a.rot));
     }
-    if (target && lx_len3(lx_sub3(at, c.pos)) > 1e-3f) {
+    if (target && !h->look_free && lx_len3(lx_sub3(at, c.pos)) > 1e-3f) {
         c.rot = lx_quat_look(lx_sub3(at, c.pos), lx_v3(0, 1, 0));
         if (roll != 0) c.rot = lx_quat_norm(lx_quat_mul(c.rot, lx_quat_axis_angle(lx_v3(0, 0, 1), -roll * LX_DEG2RAD)));
     }
@@ -417,6 +470,18 @@ static Cam shot_cam(LxScene *s, const LxShot *h, float t) {
         c.pos = lx_add3(c.pos, lx_quat_rotate(c.rot, lx_v3(ry * 0.03f * h->shake, rx * 0.03f * h->shake, 0)));
     }
     return c;
+}
+
+/* turning a shot into keyframes needs its path without the shake, and without where its object has got to since */
+LxShotPose lx_cutscene_bare_pose(LxScene *s, const LxShot *h, float t) {
+    LxShot *plain = lx_alloc(sizeof *plain);
+    *plain = *h;
+    plain->shake = 0;
+    plain->follow = false;
+    Cam c = shot_cam(s, plain, t);
+    lx_free(plain);
+    LxShotPose p = {c.pos, lx_quat_to_euler_deg(c.rot), c.lens};
+    return p;
 }
 
 static float smooth01(float t) { t = lx_clampf(t, 0, 1); return t * t * (3 - 2 * t); }

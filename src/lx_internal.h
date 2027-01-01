@@ -394,6 +394,7 @@ int lx_particle_preset_aims(int index);
 
 /* ---------- cutscenes (src/cutscene/cutscene.c) ---------- */
 struct LxStrBuf;
+LxShotPose lx_cutscene_bare_pose(LxScene *s, const LxShot *h, float t);
 void lx_cutscene_update(LxScene *s, float dt, float real_dt);   /* the end of a simulated frame: over scripts and physics */
 void lx_cutscene_scene_stop(LxScene *s);                        /* play mode ends */
 void lx_cutscene_free(LxCutscene *c);

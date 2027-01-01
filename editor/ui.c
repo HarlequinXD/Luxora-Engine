@@ -479,6 +479,10 @@ void ui_draw_image(UiCtx *ui, uint32_t tex, float x, float y, float w, float h) 
     quad_uv(ui, x, y, x + w, y + h, 0, 0, 1, 1, 0xffffffffu, tex);
 }
 
+void ui_draw_image_tinted(UiCtx *ui, uint32_t tex, float x, float y, float w, float h, uint32_t tint) {
+    quad_uv(ui, x, y, x + w, y + h, 0, 0, 1, 1, tint, tex);
+}
+
 void ui_push_clip(UiCtx *ui, float x, float y, float w, float h) {
     if (ui->clip_depth + 1 >= MAX_CLIP) return;
     const float *c = ui->clip[ui->clip_depth];

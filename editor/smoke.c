@@ -2010,11 +2010,58 @@ static void s_cut_undone(void) {
     SMOKE_CHECK(c && c->shot_count == 6, "duplicate a shot");
     ed_cutscene_test("delete", 0);
     SMOKE_CHECK(c && c->shot_count == 5, "...and delete it");
-    ed_cutscene_test("quick", 0);
+    ed_cutscene_test("preset", (float)lx_shot_preset_find("Slow Push In"));
     ed_cutscene_test("mode", 1);
     ed_cutscene_test("time", 3);
     ed_cutscene_test("key", 0);
     SMOKE_CHECK(c && c->tracks[0].key_count == 4, "key an object at the playhead");
+}
+/* the camera's keyframes, Auto Key, recording and the shot library */
+static void s_cut_keys(void) {
+    LxCutscene *c = ed_cutscene_film();
+    if (!c) return;
+    SMOKE_CHECK(c->shots[2].move == LX_SHOT_KEYS && !strcmp(c->shots[2].setup.preset, "Slow Push In") && !c->shots[2].setup.changed, "a shot from the library");
+    ed_cutscene_test("mode", 0);
+    ed_cutscene_test("shot", 3);
+    float at = lx_cutscene_shot_start(c, 3);
+    ed_cutscene_test("time", at + 1);
+    ed_cutscene_test("push", 1);
+    SMOKE_CHECK(c->shots[3].rows[0].count == 1, "without Auto Key, moving the camera keeps nothing...");
+    ed_cutscene_test("camera key", 0);
+    SMOKE_CHECK(c->shots[3].move == LX_SHOT_KEYS && c->shots[3].rows[0].count == 2, "...until K");
+    ed_cutscene_test("auto", 1);
+    ed_cutscene_test("time", at + 2);
+    ed_cutscene_test("push", -2);
+    SMOKE_CHECK(c->shots[3].rows[0].count == 3 && c->shots[3].rows[1].count == 3 && c->shots[3].rows[2].count == 2, "Auto Key keys what moved, and only that");
+    ed_cutscene_test("auto", 0);
+    ed_cutscene_test("curves", 10);
+    ed_cutscene_test("pick key", 1);
+    ed_cutscene_test("feel", 5);
+    SMOKE_CHECK(c->shots[3].rows[0].keys[1].in.kind == LX_SLOPE_CHORD && c->shots[3].rows[1].keys[0].out.v.x == 3, "a curve preset shapes every row of its moment");
+    ed_cutscene_test("delete key", 0);
+    SMOKE_CHECK(c->shots[3].rows[0].count == 2 && c->shots[3].rows[1].count == 2, "delete a keyframe");
+    ed_undo();
+}
+static void s_cut_record(void) {
+    LxCutscene *c = ed_cutscene_film();
+    SMOKE_CHECK(c && c->shots[3].rows[0].count == 3, "undo brings it back");
+    if (!c) return;
+    ed_cutscene_test("shot", 4);
+    ed_cutscene_test("record", 0);
+}
+static void s_cut_fly(void) { ed_cutscene_test("push", 0.3f); }
+static void s_cut_recorded(void) {
+    ed_cutscene_test("record", 0);
+    LxCutscene *c = ed_cutscene_film();
+    SMOKE_CHECK(c && c->shots[4].move == LX_SHOT_KEYS && c->shots[4].rows[0].count >= 1 && c->shots[4].rows[0].count < 12, "a recording becomes a few keyframes");
+    ed_cutscene_test("library", 0);
+    SMOKE_CHECK(ui_has_modal(ED.ui), "the shot library opens");
+}
+static void s_cut_library(void) {
+    UiNode *use = find_node(ui_modal_node(ED.ui), NULL, "Use This Shot");
+    SMOKE_CHECK(use && use->disabled, "nothing chosen yet");
+    ui_close_modal(ED.ui);
+    ed_cutscene_test("shot", 0);
 }
 static void s_cut_finish(void) { ed_cutscene_test("mode", 2); ed_cutscene_test("clip", 1); }
 static void s_cut_shot(void) { smoke_shot("cutscene.ppm"); ed_cutscene_test("film", 0); ed_cutscene_test("screen", 1); ed_cutscene_test("cinema", 1); }
@@ -2081,7 +2128,13 @@ static const struct { int frame; SmokeFn fn; const char *what; } TPL_STEPS[] = {
     {429, s_cut_demo, "make a film"},
     {434, s_cut_edit, "trim a shot, undo"},
     {437, s_cut_undone, "shots and keys"},
-    {441, s_cut_finish, "the Finish mode, a subtitle picked"},
+    {439, s_cut_keys, "camera keyframes"},
+    {440, s_cut_record, "record the camera"},
+    {444, s_cut_fly, "fly"},
+    {447, s_cut_fly, "fly"},
+    {450, s_cut_recorded, "finish recording"},
+    {453, s_cut_library, "the shot library"},
+    {455, s_cut_finish, "the Finish mode, a subtitle picked"},
     {460, s_cut_shot, "picture of the workspace"},
     {464, s_cut_play, "play the game"},
     {482, s_cut_playing, "the film plays in the game"},

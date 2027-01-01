@@ -15,7 +15,8 @@
 
 enum { MODE_SHOTS, MODE_ANIMATE, MODE_FINISH };
 enum { SEL_FILM, SEL_SHOT, SEL_TRACK, SEL_KEY, SEL_CLIP };
-enum { DRAG_NONE, DRAG_SCRUB, DRAG_TRIM, DRAG_KEY, DRAG_CLIP, DRAG_CLIP_START, DRAG_CLIP_END, DRAG_PAN, DRAG_TILE, DRAG_FLICK };
+enum { DRAG_NONE, DRAG_SCRUB, DRAG_TRIM, DRAG_KEY, DRAG_CLIP, DRAG_CLIP_START, DRAG_CLIP_END,
+       DRAG_CAM_KEY, DRAG_CAM_POINT, DRAG_CAM_SPEED, DRAG_CAM_IN, DRAG_CAM_OUT, DRAG_PAN, DRAG_TILE, DRAG_FLICK };
 
 #define CUT_TAB 3
 #define HEAD_W 176.0f
@@ -34,7 +35,7 @@ static struct {
     bool pose_b;                   /* editing where the shot ends */
     int screen;                    /* the screen the film is previewed on */
     /* views */
-    UiNode *panel, *view, *carousel, *timeline, *lower, *empty, *body, *timecode, *play_btn, *name_btn, *add_btn, *key_btn;
+    UiNode *panel, *view, *carousel, *timeline, *lower, *empty, *body, *timecode, *play_btn, *name_btn, *add_btn, *key_btn, *auto_btn, *rec_btn;
     LxRenderTarget *rt;
     float fx, fy, fw, fh;          /* the picture, window pixels */
     LxCutsceneFrame frame;
@@ -59,7 +60,31 @@ static struct {
     LxVec3 giz_pos, giz_start;
     LxQuat giz_rot;
     float giz_t0;
+    /* the camera's keyframes */
+    bool auto_key;                 /* moving the camera makes a keyframe */
+    bool ghost;                    /* the keyframe before shows faintly over the picture */
+    bool loose;                    /* the camera has been moved but not keyed: CS.work is on show */
+    bool nav_keys;                 /* flying CS.work, not a pose of the shot */
+    LxShotPose work;
+    int cam_row, cam_item;         /* the picked keyframe of the picked shot; cam_item -1 = none */
+    int row_open;                  /* the row whose curves are open, -1 = none */
+    bool values;                   /* its X, Y and Z curves, rather than its speed */
+    bool show_row;                 /* scroll to it */
+    int only;                      /* one of those alone: 0..2, -1 = all */
+    int drag_axis, drag_shot;
+    float drag_time, lo, hi;
+    bool rec;                      /* recording the camera as it is flown */
+    int rec_shot, rec_n, rec_cap;
+    float *rec_t;
+    LxShotPose *rec_p;
+    LxRenderTarget *ghost_rt;
+    uint64_t ghost_sig;
+    bool ghost_on;
     /* the Inspector's copies */
+    LxShotPose now;                /* the camera at the playhead */
+    LxShotKey cam_key;
+    bool look_aim;
+    char subject_slot[LX_REF_MAX], partner_slot[LX_REF_MAX];
     LxShot shot;
     LxCutKey key;
     LxCutClip clip;
@@ -72,13 +97,14 @@ static struct {
     const char *seen_snapshot;
     int seen_undo;
     uint32_t seen_gen;
-} CS = {.pps = 80, .snap_line = -1, .axis = -1, .hover_axis = -1, .hover_shot = -1, .drop_at = -1, .loop = false};
+} CS = {.pps = 80, .snap_line = -1, .axis = -1, .hover_axis = -1, .hover_shot = -1, .drop_at = -1, .loop = false, .cam_item = -1, .row_open = -1, .only = -1, .ghost = true};
 
 static const uint32_t KIND_COL[4] = {0x3aa99a, 0x8f74d8, 0x58a867, 0xc9973c};
 static const UiIcon KIND_ICON[4] = {UI_ICON_MOVE, UI_ICON_ANIMATOR, UI_ICON_SOUND, UI_ICON_SUBTITLE};
 static const char *KIND_NAME[4] = {"Move", "Animation", "Sound", "Subtitles"};
 #define COL_SHOT UI_HEX(0x3f6fcf)
 #define COL_BACK UI_HEX(0x141518)
+#define COL_REC UI_HEX(0xe0433a)
 
 static float K(float v) { return v * ui_scale(ED.ui); }
 static bool tab_open(void) { return ED.view_tabs && ED.view_tabs->tab_index == CUT_TAB; }
@@ -104,7 +130,9 @@ static LxCutClip *sel_clip(LxCutscene *c) {
     return t && CS.sel == SEL_CLIP && CS.item >= 0 && CS.item < t->clip_count ? &t->clips[CS.item] : NULL;
 }
 
+static void finish_recording(void);
 static void stop_playing(void) {
+    if (CS.rec) finish_recording();
     if (CS.playing) lx_audio_film_stop();
     CS.playing = false;
 }
@@ -112,10 +140,12 @@ static void go_to(float t) {
     LxCutscene *c = film();
     if (!c) return;
     stop_playing();
-    CS.time = lx_clampf(t, 0, lx_cutscene_length(c));
+    t = lx_clampf(t, 0, lx_cutscene_length(c));
+    if (t != CS.time) CS.loose = false;   /* a camera that wasn't keyed goes back to its curve */
+    CS.time = t;
 }
 static void pick(int sel, int track, int item) {
-    if (CS.sel != sel || CS.track != track || CS.item != item) { ED.inspector_dirty = true; CS.pose_b = false; }
+    if (CS.sel != sel || CS.track != track || CS.item != item) { ED.inspector_dirty = true; CS.pose_b = false; CS.loose = false; CS.cam_item = -1; }
     CS.sel = sel;
     CS.track = track;
     CS.item = item;
@@ -135,6 +165,7 @@ static void toggle_play(void) {
     if (lx_cutscene_length(c) <= 0) return;
     if (CS.time >= lx_cutscene_length(c) - 0.02f) CS.time = 0;
     CS.playing = true;
+    CS.loose = false;
     lx_audio_preview_stop();
     lx_cutscene_sounds(c, CS.time, CS.time, true);
 }
@@ -157,9 +188,179 @@ static LxShotPose frame_pose(void) {
 static LxShotPose *edit_pose(LxShot *h) { return CS.pose_b && h->move == LX_SHOT_MOVE ? &h->b : &h->a; }
 
 /* ======================================================================
- *  commands
+ *  the camera's keyframes
  * ====================================================================== */
 static int current_shot(LxCutscene *c) { return c->shot_count ? lx_cutscene_shot_at(c, CS.time) : -1; }
+static float into_shot(LxCutscene *c, int i) { return lx_clampf(CS.time - lx_cutscene_shot_start(c, i), 0, c->shots[i].length); }
+static LxVec3 pose_row(const LxShotPose *p, int row) { return row == 0 ? p->position : row == 1 ? p->euler : lx_v3(p->lens_mm, 0, 0); }
+static bool aimed(const LxShot *h) { return h->look_at[0] && !h->look_free && lx_entity_find(ED.scene, h->look_at); }
+
+static void touched(LxShot *h) {   /* edited by hand: the preset is only where it came from */
+    if (h->setup.preset[0]) h->setup.changed = true;
+    if (h->move == LX_SHOT_KEYS) h->a = lx_shot_pose(h, 0);
+}
+static int key_near(const LxShotRow *r, float t, float within) {
+    for (int i = 0; i < r->count; i++) if (fabsf(r->keys[i].time - t) <= within) return i;
+    return -1;
+}
+/* the moment of a keyframe under the playhead, or -1 */
+static float keyed_moment(const LxShot *h, float t) {
+    for (int r = 0; r < LX_SHOT_ROWS; r++) { int k = key_near(&h->rows[r], t, 0.5f / FPS); if (k >= 0) return h->rows[r].keys[k].time; }
+    return -1;
+}
+/* keys the rows that a movement changed - and those with a key there already; `all`: every row */
+static void key_pose(LxShot *h, float t, const LxShotPose *p, bool all) {
+    float at = keyed_moment(h, t);
+    if (at < 0) at = t;
+    LxShotPose was = lx_shot_pose(h, at);
+    static const float ENOUGH[LX_SHOT_ROWS] = {1e-3f, 0.02f, 0.05f};
+    for (int r = 0; r < LX_SHOT_ROWS; r++) {
+        if (r == LX_SHOT_ROW_ROTATION && aimed(h) && !all && fabsf(p->euler.z - was.euler.z) < 0.02f) continue;
+        bool moved = lx_len3(lx_sub3(pose_row(p, r), pose_row(&was, r))) > ENOUGH[r];
+        if ((all || moved || !h->rows[r].count) && lx_shot_set_key(h, r, at, pose_row(p, r)) < 0) ui_notify(ED.ui, "A shot can have %d keyframes: cut it in two to go on", LX_SHOT_MAX_KEYS);
+    }
+    touched(h);
+}
+/* K: a keyframe of the camera as it is now */
+static void key_camera(void) {
+    LxCutscene *c = film();
+    int i = c ? current_shot(c) : -1;
+    if (i < 0 || !can_edit() || CS.rec) return;
+    if (CS.sel != SEL_SHOT || CS.item != i) { bool loose = CS.loose; pick(SEL_SHOT, -1, i); CS.loose = loose; }
+    LxShot *h = &c->shots[i];
+    lx_shot_to_keys(ED.scene, h);
+    float t = into_shot(c, i);
+    LxShotPose p = CS.loose ? CS.work : lx_shot_pose(h, t);
+    key_pose(h, t, &p, true);
+    CS.loose = false;
+    CS.cam_item = key_near(&h->rows[CS.cam_row], t, 0.5f / FPS);
+    changed_now();
+}
+static void auto_key(bool on) {
+    CS.auto_key = on;
+    if (on && CS.loose) key_camera();
+}
+
+/* flying the camera while the film plays. What the hand did is smoothed and turned into a few keyframes at the end */
+static void start_recording(void) {
+    LxCutscene *c = film();
+    int i = c ? current_shot(c) : -1;
+    if (i < 0 || !can_edit()) return;
+    stop_playing();
+    pick(SEL_SHOT, -1, i);
+    LxShot *h = &c->shots[i];
+    lx_shot_to_keys(ED.scene, h);
+    if (h->length - into_shot(c, i) < 0.1f) CS.time = lx_cutscene_shot_start(c, i);
+    CS.work = lx_shot_pose(h, into_shot(c, i));
+    CS.loose = false;
+    CS.rec = CS.playing = true;
+    CS.rec_shot = i;
+    CS.rec_n = 0;
+    lx_audio_preview_stop();
+    lx_cutscene_sounds(c, CS.time, CS.time, true);
+}
+static void record_sample(LxCutscene *c) {
+    float t = into_shot(c, CS.rec_shot);
+    if (CS.rec_n && t <= CS.rec_t[CS.rec_n - 1] + 1e-4f) { CS.rec_p[CS.rec_n - 1] = CS.work; return; }
+    if (CS.rec_n == CS.rec_cap) {
+        CS.rec_cap = CS.rec_cap ? CS.rec_cap * 2 : 512;
+        CS.rec_t = lx_realloc(CS.rec_t, sizeof *CS.rec_t * (size_t)CS.rec_cap);
+        CS.rec_p = lx_realloc(CS.rec_p, sizeof *CS.rec_p * (size_t)CS.rec_cap);
+    }
+    CS.rec_t[CS.rec_n] = t;
+    CS.rec_p[CS.rec_n++] = CS.work;
+}
+static void finish_recording(void) {
+    CS.rec = false;
+    LxCutscene *c = film();
+    int n = CS.rec_n;
+    if (!c || n < 3 || CS.rec_shot >= c->shot_count) return;
+    LxShotPose *p = lx_alloc(sizeof *p * (size_t)n);
+    for (int i = 0; i < n; i++) {   /* a hand on a mouse jerks: each moment becomes the average of those around it */
+        float reach = lx_minf(0.28f, lx_minf(CS.rec_t[i] - CS.rec_t[0], CS.rec_t[n - 1] - CS.rec_t[i])), all = 0;
+        LxVec3 pos = lx_v3(0, 0, 0), rot = pos;
+        float mm = 0;
+        for (int step = -1; step <= 1; step += 2)
+            for (int k = step < 0 ? i : i + 1; k >= 0 && k < n && fabsf(CS.rec_t[k] - CS.rec_t[i]) <= reach; k += step) {
+                float w = reach > 0 ? 1.001f - fabsf(CS.rec_t[k] - CS.rec_t[i]) / reach : 1;
+                pos = lx_madd3(pos, CS.rec_p[k].position, w);
+                rot = lx_madd3(rot, CS.rec_p[k].euler, w);
+                mm += CS.rec_p[k].lens_mm * w;
+                all += w;
+            }
+        p[i].position = lx_scale3(pos, 1 / all);
+        p[i].euler = lx_scale3(rot, 1 / all);
+        p[i].lens_mm = mm / all;
+    }
+    LxShot *h = &c->shots[CS.rec_shot];
+    lx_shot_fit(h, CS.rec_t, p, n, 0.035f, 0.5f);
+    lx_free(p);
+    touched(h);
+    CS.cam_item = -1;
+    changed_now();
+    int most = 0;
+    for (int r = 0; r < LX_SHOT_ROWS; r++) most = lx_maxi(most, h->rows[r].count);
+    ui_notify(ED.ui, "Recorded: %d keyframes", most);
+}
+
+/* how the camera comes into a keyframe and leaves it */
+enum { FEEL_SMOOTH, FEEL_START, FEEL_STOP, FEEL_REST, FEEL_EVEN, FEEL_SNAP, FEEL_OVER, FEEL_HOLD, FEELS };
+static const char *FEEL[FEELS] = {"Smooth", "Slow Start", "Slow Stop", "Stop Here", "Constant", "Snap", "Overshoot", "Hold"};
+static const char *FEEL_TIP[FEELS] = {"Glides through this keyframe", "Leaves here gently, gathering speed", "Arrives here gently, losing speed",
+    "Comes to rest here, then sets off again", "The same speed all the way, here and back", "Rushes here, then settles", "Goes a little too far and comes back",
+    "Stays here until the next keyframe, then jumps"};
+static LxShotSide side_of(float chord) { LxShotSide q = {LX_SLOPE_CHORD, {chord, 0, 0}}; return q; }
+static void give_feel(LxShotRow *r, int i, int feel) {
+    if (i < 0 || i >= r->count) return;
+    LxShotKey *k = &r->keys[i], *a = i > 0 ? k - 1 : NULL, *b = i + 1 < r->count ? k + 1 : NULL;
+    LxShotSide smooth = {LX_SLOPE_SMOOTH, {0, 0, 0}};
+    if (a && a->out.kind == LX_SLOPE_HOLD && feel != FEEL_HOLD && feel != FEEL_START) a->out = smooth;
+    switch (feel) {
+    case FEEL_START: k->out = side_of(0); break;
+    case FEEL_STOP: k->in = side_of(0); break;
+    case FEEL_REST: k->in = k->out = side_of(0); break;
+    case FEEL_EVEN: k->in = k->out = side_of(1); if (a) a->out = side_of(1); if (b) b->in = side_of(1); break;
+    case FEEL_SNAP: k->in = side_of(0); if (a) a->out = side_of(3); break;
+    case FEEL_OVER: k->in = side_of(-1); if (a) a->out = side_of(2.5f); break;
+    case FEEL_HOLD: k->out.kind = LX_SLOPE_HOLD; break;
+    default: k->in = k->out = smooth; break;
+    }
+}
+static LxShotKey *sel_cam_key(LxCutscene *c) {
+    LxShot *h = sel_shot(c);
+    return h && h->move == LX_SHOT_KEYS && CS.cam_item >= 0 && CS.cam_item < h->rows[CS.cam_row].count ? &h->rows[CS.cam_row].keys[CS.cam_item] : NULL;
+}
+/* keys of one moment go together: whatever is done to the picked one is done to the others, unless Ctrl is down */
+static void feel_picked(int feel) {
+    LxCutscene *c = film();
+    LxShotKey *k = sel_cam_key(c);
+    if (!k || !can_edit()) return;
+    LxShot *h = sel_shot(c);
+    float t = k->time;
+    for (int r = 0; r < LX_SHOT_ROWS; r++) if (r == CS.cam_row || !lx_key_down(LX_KEY_CTRL)) give_feel(&h->rows[r], key_near(&h->rows[r], t, 0.006f), feel);
+    touched(h);
+    changed_now();
+}
+static bool delete_cam_key(bool only_this) {
+    LxCutscene *c = film();
+    LxShotKey *k = sel_cam_key(c);
+    if (!k) return false;
+    LxShot *h = sel_shot(c);
+    float t = k->time;
+    for (int r = 0; r < LX_SHOT_ROWS; r++) {
+        if (only_this && r != CS.cam_row) continue;
+        if (h->rows[r].count > 1) lx_shot_remove_key(h, r, key_near(&h->rows[r], t, 0.006f));
+        else if (r == CS.cam_row && h->rows[r].count == 1 && key_near(&h->rows[r], t, 0.006f) == 0) ui_notify(ED.ui, "The last keyframe stays: it is where the camera is");
+    }
+    CS.cam_item = -1;
+    touched(h);
+    changed_now();
+    return true;
+}
+
+/* ======================================================================
+ *  commands
+ * ====================================================================== */
 
 /* a new shot starts from what is on screen: the picture at the playhead, or the Scene view for the first */
 static void add_shot(int at, bool from_scene) {
@@ -181,6 +382,8 @@ static void shift_items(LxCutscene *c, float from, float by) {   /* what comes l
 static void set_length(LxCutscene *c, int i, float length) {
     if (i < 0 || i >= c->shot_count) return;
     length = lx_clampf(length, 0.1f, 3600);
+    LxShot *h = &c->shots[i];
+    if (h->setup.preset[0] && !h->setup.changed) lx_shot_stretch(h, length / h->length);   /* a preset fills its shot */
     float end = lx_cutscene_shot_start(c, i) + c->shots[i].length, by = length - c->shots[i].length;
     c->shots[i].length = length;
     shift_items(c, end, by);
@@ -189,6 +392,7 @@ static void delete_selected(void) {
     LxCutscene *c = film();
     if (!c || !can_edit()) return;
     LxCutTrack *t = track_at(c, CS.track);
+    if (delete_cam_key(lx_key_down(LX_KEY_CTRL))) return;
     if (sel_shot(c)) {
         int i = CS.item;
         float start = lx_cutscene_shot_start(c, i), len = c->shots[i].length;
@@ -346,27 +550,61 @@ static void add_track(int kind) {
     add_item(i, CS.time);
 }
 
-/* quick moves: B is worked out from A */
-static void quick_move(int which) {
+/* ---- the shot library ---- */
+static void film_preset(LxCutscene *c, int i, int preset) {   /* arranges the shot round whoever its setup names, where the film has them as it begins */
+    LxShot *h = &c->shots[i];
+    LxShotPose from = frame_pose();
+    LxCutPreview *p = lx_cutscene_preview_begin(ED.scene, c, lx_cutscene_shot_start(c, i));
+    lx_shot_place(ED.scene, h, &from);
+    lx_shot_use_preset(ED.scene, h, preset, c->film_aspect);
+    lx_cutscene_preview_end(ED.scene, p);
+    CS.loose = false;
+    CS.cam_item = -1;
+}
+static void name_after(LxCutscene *c, LxShot *h, const char *was, const char *name) {   /* unless it has a name of its own */
+    if (strncmp(h->name, "Shot ", 5) && !(was[0] && !strncmp(h->name, was, strlen(was)))) return;
+    char to[LX_NAME_MAX];
+    lx_strcpy(to, sizeof to, name);
+    for (int n = 2; n < 1000; n++) {
+        bool used = false;
+        for (int i = 0; i < c->shot_count; i++) used |= &c->shots[i] != h && !strcmp(c->shots[i].name, to);
+        if (!used) break;
+        snprintf(to, sizeof to, "%.48s %d", name, n);
+    }
+    lx_strcpy(h->name, sizeof h->name, to);
+}
+static void chose_preset(int preset, bool its_length) {
     LxCutscene *c = film();
     LxShot *h = sel_shot(c);
     if (!h || !can_edit()) return;
-    LxQuat q = lx_quat_euler_deg(h->a.euler);
-    LxVec3 fwd = lx_quat_rotate(q, lx_v3(0, 0, 1)), right = lx_quat_rotate(q, lx_v3(-1, 0, 0));
-    LxEntity target = h->look_at[0] ? lx_entity_find(ED.scene, h->look_at) : 0;
-    float dist = target ? lx_len3(lx_sub3(lx_entity_world_position(ED.scene, target), h->a.position)) : 6;
-    float step = lx_clampf(dist * 0.35f, 0.5f, 6);
-    h->move = LX_SHOT_MOVE;
-    h->b = h->a;
-    switch (which) {
-    case 0: h->b.position = lx_madd3(h->a.position, fwd, step); break;
-    case 1: h->b.position = lx_madd3(h->a.position, fwd, -step); break;
-    case 2: h->b.position = lx_madd3(h->a.position, right, step); break;
-    case 3: h->b.position.y += step; break;
-    case 4: h->move = LX_SHOT_ORBIT; break;
-    default: h->b.lens_mm = lx_clampf(h->a.lens_mm * 2, 12, 300); break;   /* zoom */
-    }
+    char was[LX_NAME_MAX];
+    lx_strcpy(was, sizeof was, h->setup.preset);
+    if (!h->setup.placed && h->look_at[0]) lx_strcpy(h->setup.subject, sizeof h->setup.subject, h->look_at);   /* it was about something already */
+    film_preset(c, CS.item, preset);
+    if (its_length) set_length(c, CS.item, lx_shot_preset_seconds(preset));
+    name_after(c, h, was, lx_shot_preset_name(preset));
+    CS.time = lx_cutscene_shot_start(c, CS.item) + 0.0005f;
     changed_now();
+}
+static int g_add_at;
+static void chose_for_new(int preset, bool its_length) {
+    add_shot(g_add_at, !film() || !film()->shot_count);
+    LX_UNUSED(its_length);
+    chose_preset(preset, true);
+}
+static void b_library(UiNode *n) {
+    LX_UNUSED(n);
+    LxShot *h = sel_shot(film());
+    if (h && can_edit()) ed_shots_pick(h->setup.preset, chose_preset);
+}
+static void m_library(UiNode *n) { ui_close_popups(ED.ui); b_library(NULL); LX_UNUSED(n); }
+static void m_library_new(UiNode *n) {
+    LX_UNUSED(n);
+    ui_close_popups(ED.ui);
+    LxCutscene *c = film();
+    if (!c || !can_edit()) return;
+    g_add_at = current_shot(c) + 1;
+    ed_shots_pick("", chose_for_new);
 }
 
 /* ======================================================================
@@ -467,6 +705,8 @@ static uint64_t shot_key(LxCutscene *c, int i, int frame) {
     k = fnv(k, h->look_at, strlen(h->look_at));
     k = fnv(k, &h->look_offset, sizeof h->look_offset);
     k = fnv(k, &h->follow, sizeof h->follow);
+    k = fnv(k, &h->look_free, sizeof h->look_free);
+    for (int r = 0; h->move == LX_SHOT_KEYS && r < LX_SHOT_ROWS; r++) k = fnv(k, h->rows[r].keys, sizeof h->rows[r].keys[0] * (size_t)h->rows[r].count);
     bool acts = false;   /* objects that move: when the shot happens matters, and what they do */
     for (int t = 0; t < c->track_count; t++) {
         const LxCutTrack *q = &c->tracks[t];
@@ -555,8 +795,15 @@ static const float SCREEN_ASPECT[] = {16.0f / 9, 19.5f / 9, 21.0f / 9, 4.0f / 3}
 static void evaluate_shown(LxCutscene *c) {
     int i = CS.time >= 0 && c->shot_count ? lx_cutscene_shot_at(c, CS.time) : -1;
     float into = i >= 0 ? CS.time - lx_cutscene_shot_start(c, i) : 0;
-    bool framing = i >= 0 && !CS.playing && CS.drag != DRAG_SCRUB && (CS.nav || into < 0.002f || c->shots[i].length - into < 0.002f);
-    if (!framing) { lx_cutscene_evaluate(ED.scene, c, CS.time, &CS.frame); return; }
+    static LxShot kept;
+    bool by_hand = i >= 0 && (CS.loose || CS.rec);
+    if (by_hand) {   /* where the hand has the camera, not where its keyframes do */
+        kept = c->shots[i];
+        c->shots[i].move = LX_SHOT_STILL;
+        c->shots[i].a = CS.work;
+    }
+    bool framing = i >= 0 && !CS.playing && CS.drag != DRAG_SCRUB && (CS.nav || CS.loose || into < 0.002f || c->shots[i].length - into < 0.002f);
+    if (!framing) { lx_cutscene_evaluate(ED.scene, c, CS.time, &CS.frame); if (by_hand) c->shots[i] = kept; return; }
     LxShotCut in = c->shots[i].cut, out = c->out, next = i + 1 < c->shot_count ? c->shots[i + 1].cut : LX_CUT_HARD;
     c->shots[i].cut = c->out = LX_CUT_HARD;
     if (i + 1 < c->shot_count) c->shots[i + 1].cut = LX_CUT_HARD;
@@ -564,6 +811,37 @@ static void evaluate_shown(LxCutscene *c) {
     c->shots[i].cut = in;
     c->out = out;
     if (i + 1 < c->shot_count) c->shots[i + 1].cut = next;
+    if (by_hand) c->shots[i] = kept;
+}
+
+/* the picture at the keyframe before the playhead, to line the next one up with. True: it was drawn in this frame */
+static bool draw_ghost(LxCutscene *c) {
+    CS.ghost_on = false;
+    int i = current_shot(c);
+    if (!CS.ghost || CS.playing || i < 0 || CS.cinema || CS.mode != MODE_SHOTS || !(CS.auto_key || CS.nav_keys || CS.loose)) return false;
+    LxShot *h = &c->shots[i];
+    if (h->move != LX_SHOT_KEYS) return false;
+    float t = into_shot(c, i), before = -1;
+    for (int r = 0; r < LX_SHOT_ROWS; r++) for (int k = 0; k < h->rows[r].count; k++) if (h->rows[r].keys[k].time < t - 0.5f / FPS) before = lx_maxf(before, h->rows[r].keys[k].time);
+    if (before < 0) return false;
+    CS.ghost_on = CS.ghost_rt != NULL;
+    LxShotPose p = lx_shot_pose(h, before);
+    uint64_t sig = fnv(fnv(fnv(CS.scene_sig, &p, sizeof p), &before, sizeof before), &CS.fw, sizeof CS.fw) ^ (uint64_t)i;
+    if (sig == CS.ghost_sig || !lx_renderer_can_draw_view()) return false;
+    CS.ghost_sig = sig;
+    int w = lx_maxi((int)CS.fw / 2, 16), hh = lx_maxi((int)CS.fh / 2, 9);
+    if (!CS.ghost_rt) CS.ghost_rt = lx_render_target_create(w, hh);
+    else lx_render_target_resize(CS.ghost_rt, w, hh);
+    float at = lx_cutscene_shot_start(c, i) + before;
+    LxCutPreview *v = lx_cutscene_preview_begin(ED.scene, c, at);
+    LxCutsceneFrame f;
+    lx_cutscene_evaluate(ED.scene, c, at, &f);
+    LxRenderView rv;
+    film_view(c, &f, w, hh, &rv);
+    lx_render_scene(ED.scene, &rv, CS.ghost_rt);
+    lx_cutscene_preview_end(ED.scene, v);
+    CS.ghost_on = true;
+    return true;
 }
 
 void ed_cutscene_render(void) {
@@ -582,7 +860,7 @@ void ed_cutscene_render(void) {
     bool acting = false;
     for (int i = 0; i < c->track_count; i++) acting |= c->tracks[i].kind == LX_TRACK_ANIMATION;
     /* a frame has room for one pose of a character: while its thumbnail is drawn the picture keeps the last one */
-    if (draw_thumb(c) && acting && CS.rt) return;
+    if ((draw_ghost(c) || draw_thumb(c)) && acting && CS.rt) return;
     if (!CS.rt) CS.rt = lx_render_target_create((int)CS.fw, (int)CS.fh);
     else lx_render_target_resize(CS.rt, (int)CS.fw, (int)CS.fh);
     LxCutPreview *p = lx_cutscene_preview_begin(ED.scene, c, CS.time);
@@ -621,6 +899,16 @@ static void gizmo_edit(LxCutscene *c, LxEntity e, LxVec3 world_pos, LxQuat world
     int i = lx_cutscene_set_key(t, &k);
     CS.sel = SEL_KEY;
     CS.item = i;
+    changed();
+}
+
+/* the camera of a keyframed shot was moved by hand: a keyframe if Auto Key is on or one is being edited, else it waits for K */
+static void moved_camera(LxCutscene *c, int i) {
+    LxShot *h = &c->shots[i];
+    float t = into_shot(c, i), on = keyed_moment(h, t);
+    if (!CS.auto_key && on < 0) { CS.loose = true; return; }
+    key_pose(h, t, &CS.work, false);
+    CS.loose = false;
     changed();
 }
 
@@ -691,13 +979,20 @@ static void view_frame(UiNode *n) {
     } else { CS.axis = CS.hover_axis = -1; }
 
     /* flying the shot's camera: the same hands as the Scene view */
-    if (CS.nav == 0 && hot && c->shot_count && !CS.playing) {
+    if (CS.rec && !c->shot_count) stop_playing();
+    if (CS.nav == 0 && hot && c->shot_count && (!CS.playing || CS.rec)) {
         if (lx_mouse_pressed(LX_MOUSE_RIGHT)) CS.nav = 1;
         else if (lx_mouse_pressed(LX_MOUSE_MIDDLE)) CS.nav = 2;
         if (CS.nav) {
             int i = current_shot(c);
             if (CS.sel != SEL_SHOT || CS.item != i) pick(SEL_SHOT, -1, i);
             LxShot *h = &c->shots[i];
+            CS.nav_keys = CS.rec || CS.auto_key || h->move == LX_SHOT_KEYS;
+            if (CS.nav_keys && !CS.rec) {   /* fly from where it is at this moment */
+                lx_shot_to_keys(ED.scene, h);
+                if (!CS.loose) CS.work = lx_shot_pose(h, into_shot(c, i));
+            }
+            if (CS.nav_keys) return;
             /* what is on screen is what is edited: go to the end of the move being set, or its start */
             float start = lx_cutscene_shot_start(c, i), into = CS.time - start;
             CS.pose_b = h->move == LX_SHOT_MOVE && (CS.pose_b || into > h->length * 0.5f);
@@ -706,12 +1001,26 @@ static void view_frame(UiNode *n) {
         }
     }
     LxShot *h = CS.nav ? sel_shot(c) : NULL;
-    if (CS.nav && (!h || !lx_mouse_down(CS.nav == 1 ? LX_MOUSE_RIGHT : LX_MOUSE_MIDDLE))) { CS.nav = 0; changed_now(); return; }
+    if (CS.nav && (!h || !lx_mouse_down(CS.nav == 1 ? LX_MOUSE_RIGHT : LX_MOUSE_MIDDLE))) {
+        CS.nav = 0;
+        if (!CS.nav_keys || (!CS.rec && !CS.loose)) changed_now();
+        CS.nav_keys = false;
+        if (!CS.rec) return;
+    }
     float wheel = hot || CS.nav ? lx_mouse_wheel() : 0;
     if (!CS.nav) {
-        if (wheel != 0 && c->shot_count && !CS.playing) {   /* the wheel is the lens */
+        if (wheel != 0 && c->shot_count && (!CS.playing || CS.rec)) {   /* the wheel is the lens */
             int i = current_shot(c);
             if (CS.sel != SEL_SHOT || CS.item != i) pick(SEL_SHOT, -1, i);
+            LxShot *q = &c->shots[i];
+            if (CS.rec || CS.auto_key || q->move == LX_SHOT_KEYS) {
+                lx_shot_to_keys(ED.scene, q);
+                if (!CS.loose && !CS.rec) CS.work = lx_shot_pose(q, into_shot(c, i));
+                CS.work.lens_mm = lx_clampf(CS.work.lens_mm * powf(1.06f, wheel), 12, 300);
+                if (!CS.rec) moved_camera(c, i);
+                return;
+            }
+            touched(q);
             LxShotPose *p = edit_pose(&c->shots[i]);
             bool same = c->shots[i].b.lens_mm == c->shots[i].a.lens_mm;
             p->lens_mm = lx_clampf(p->lens_mm * powf(1.06f, wheel), 12, 300);
@@ -720,9 +1029,9 @@ static void view_frame(UiNode *n) {
         }
         return;
     }
-    LxShotPose *p = edit_pose(h);
+    LxShotPose *p = CS.nav_keys ? &CS.work : edit_pose(h), before = *p;
     LxQuat q = lx_quat_euler_deg(p->euler);
-    LxEntity target = h->look_at[0] ? lx_entity_find(ED.scene, h->look_at) : 0;
+    LxEntity target = h->look_at[0] && !h->look_free ? lx_entity_find(ED.scene, h->look_at) : 0;
     if (target) q = CS.frame.rotation;   /* aimed by its Look At */
     LxVec3 fwd = lx_quat_rotate(q, lx_v3(0, 0, 1)), right = lx_quat_rotate(q, lx_v3(-1, 0, 0)), up = lx_quat_rotate(q, lx_v3(0, 1, 0));
     if (CS.nav == 1) {
@@ -749,6 +1058,11 @@ static void view_frame(UiNode *n) {
         float k = 0.004f * lx_maxf(1, ED.cam_speed);
         p->position = lx_madd3(lx_madd3(p->position, right, -md.x * k), up, md.y * k);
     }
+    if (CS.nav_keys) {
+        if (!CS.rec && memcmp(&before, p, sizeof before)) moved_camera(c, CS.item);
+        return;
+    }
+    if (memcmp(&before, p, sizeof before)) touched(h);
     if (h->move != LX_SHOT_MOVE && !CS.pose_b) { float l = h->b.lens_mm; h->b = h->a; h->b.lens_mm = l; }   /* a move starts from here */
     changed();
 }
@@ -791,6 +1105,7 @@ static void view_draw(UiNode *n, UiCtx *ui) {
     }
     ui_push_clip(ui, x, y, w, h);
     ui_draw_image(ui, lx_render_target_texture(CS.rt), x, y, w, h);
+    if (CS.ghost_on && CS.ghost_rt) ui_draw_image_tinted(ui, lx_render_target_texture(CS.ghost_rt), x, y, w, h, UI_RGBA(150, 190, 255, 82));
     const LxCutsceneFrame *f = &CS.frame;
     ui_flat_begin(ui);
     if (f->black > 0) ui_draw_rect(ui, x, y, w, h, UI_RGBA(0, 0, 0, (int)(f->black * 255)), 0);
@@ -823,7 +1138,10 @@ static void view_draw(UiNode *n, UiCtx *ui) {
     }
     ui_pop_clip(ui);
     if (CS.cinema) return;
-    ui_draw_border(ui, x - 1, y - 1, w + 2, h + 2, CS.nav ? t->accent : UI_HEX(0x2b2d33), 0, CS.nav ? K(2) : 1);
+    bool red = CS.rec || (CS.auto_key && CS.mode == MODE_SHOTS && !CS.playing);
+    if (red) ui_draw_border(ui, x - K(3), y - K(3), w + K(6), h + K(6), COL_REC, 0, K(3));
+    else ui_draw_border(ui, x - 1, y - 1, w + 2, h + 2, CS.nav ? t->accent : UI_HEX(0x2b2d33), 0, CS.nav ? K(2) : 1);
+    if (CS.rec) pill(ui, x + w * 0.5f + K(56), y + K(10), "Recording", UI_ICON_SPHERE, COL_REC, true);
     if (f->shot >= 0 && !CS.playing && h > K(140)) {
         const LxShot *s = &c->shots[f->shot];
         char buf[LX_NAME_MAX + 48];
@@ -831,8 +1149,10 @@ static void view_draw(UiNode *n, UiCtx *ui) {
         pill(ui, x + K(10), y + K(10), buf, UI_ICON_CAMERA, ed_color_for_icon(UI_ICON_CAMERA), false);
         snprintf(buf, sizeof buf, "%.0f mm", (double)f->lens_mm);
         pill(ui, x + w - K(10), y + K(10), buf, UI_ICON_NONE, 0, true);
+        if (CS.loose) pill(ui, x + w * 0.5f + K(110), y + K(10), "Not kept yet   ·   K makes a keyframe", UI_ICON_KEY, t->warning, true);
+        else if (red) pill(ui, x + w * 0.5f + K(48), y + K(10), "Auto Key", UI_ICON_SPHERE, COL_REC, true);
     }
-    if (CS.nav == 1) pill(ui, x + K(10), y + h - K(32), "WASD, Q and E to fly   ·   Shift is faster", UI_ICON_NONE, 0, false);
+    if (CS.nav == 1) pill(ui, x + K(10), y + h - K(32), CS.rec ? "WASD, Q and E to fly   ·   Space to finish" : "WASD, Q and E to fly   ·   Shift is faster", UI_ICON_NONE, 0, false);
 }
 
 /* ======================================================================
@@ -869,8 +1189,11 @@ static void m_from_view(UiNode *n) {
     LxShot *h = sel_shot(c);
     if (!h) return;
     LxShotPose p = scene_view_pose(), *to = edit_pose(h);
-    p.lens_mm = to->lens_mm;
-    *to = p;
+    if (h->move == LX_SHOT_KEYS) {
+        p.lens_mm = lx_shot_pose(h, into_shot(c, CS.item)).lens_mm;
+        key_pose(h, into_shot(c, CS.item), &p, true);
+    } else { p.lens_mm = to->lens_mm; *to = p; touched(h); }
+    CS.loose = false;
     changed_now();
 }
 static UiNode *mitem(UiNode *p, const char *text, const char *key, UiIcon icon, void (*cb)(UiNode *)) {
@@ -886,6 +1209,7 @@ static void shot_menu(LxCutscene *c, int i) {
     mitem(p, "Add Shot After", NULL, UI_ICON_PLUS, m_after);
     mitem(p, "Duplicate", "Ctrl+D", UI_ICON_COPY, m_dup);
     ui_menu_separator(ED.ui, p);
+    mitem(p, "Choose From the Shot Library...", NULL, UI_ICON_FILM, m_library);
     mitem(p, "Film From the Scene View", NULL, UI_ICON_VIEWPORT, m_from_view);
     mitem(p, "Move Earlier", NULL, UI_ICON_CHEVRON_LEFT, m_left)->disabled = i == 0;
     mitem(p, "Move Later", NULL, UI_ICON_CHEVRON_RIGHT, m_right)->disabled = i == c->shot_count - 1;
@@ -1040,7 +1364,7 @@ static void carousel_draw(UiNode *n, UiCtx *ui) {
             else { ui_draw_circle(ui, cx, cy, K(4.5f), t->text, 16); ui_draw_rect(ui, cx, cy - K(4.5f), K(4.8f), K(9), UI_HEX(0x2a2c31), 0); }
         }
         char info[96];
-        snprintf(info, sizeof info, "%.1fs  ·  %.0f mm%s", (double)s->length, (double)s->a.lens_mm, s->move == LX_SHOT_MOVE ? "  ·  Move" : s->move == LX_SHOT_ORBIT ? "  ·  Orbit" : "");
+        snprintf(info, sizeof info, "%.1fs  ·  %.0f mm%s", (double)s->length, (double)s->a.lens_mm, s->move == LX_SHOT_MOVE ? "  ·  Move" : s->move == LX_SHOT_ORBIT ? "  ·  Orbit" : s->move == LX_SHOT_KEYS ? "  ·  Keyframes" : "");
         float ty = n->y + K(8) + tile_h() + K(2);
         fit_text(ui, UI_FONT_BOLD, x, ty, w, s->name, sel ? t->text : ui_lerp_color(t->text, t->text_dim, away), true);
         fit_text(ui, UI_FONT_SMALL, x, ty + K(16), w, info, t->text_dim, true);
@@ -1076,6 +1400,64 @@ static float lane_y(LxCutscene *c, int track) {
 }
 static float shots_y(void) { return CS.timeline->y + K(RULER_H) + K(2); }
 
+/* ---- the camera's rows, under the shots: position, rotation and lens, each opening into its curves ---- */
+#define CURVE_H 118.0f
+static const char *ROW_NAME[LX_SHOT_ROWS] = {"Position", "Rotation", "Lens"};
+static const UiIcon ROW_ICON[LX_SHOT_ROWS] = {UI_ICON_MOVE, UI_ICON_ROTATE, UI_ICON_CAMERA};
+static const uint32_t ROW_COL[LX_SHOT_ROWS] = {0x3aa99a, 0xcf8a45, 0x8f74d8};
+static const uint32_t AXIS_COL[3] = {0xe2564c, 0x69bd4e, 0x4f8df0};
+static bool any_keyed(LxCutscene *c) { for (int i = 0; i < c->shot_count; i++) if (c->shots[i].move == LX_SHOT_KEYS) return true; return false; }
+static float row_h(int r) { return K(28) + (CS.row_open == r ? K(CURVE_H) : 0); }
+static float row_y(int r) {
+    float y = CS.timeline->y + K(RULER_H) + shots_h() + K(6) - CS.vscroll;
+    for (int i = 0; i < r; i++) y += row_h(i) + K(3);
+    return y;
+}
+/* the shot whose curves are open: the picked one, or the one on screen */
+static int curve_shot(LxCutscene *c) {
+    int i = CS.sel == SEL_SHOT ? CS.item : current_shot(c);
+    return i >= 0 && i < c->shot_count && c->shots[i].move == LX_SHOT_KEYS ? i : -1;
+}
+static float axis_of(LxVec3 v, int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; }
+static void set_axis(LxVec3 *v, int a, float to) { if (a == 0) v->x = to; else if (a == 1) v->y = to; else v->z = to; }
+static bool axis_on(int row, int a) { return row == LX_SHOT_ROW_LENS ? a == 0 : CS.only < 0 || CS.only == a; }
+static float curve_y(int r, float v) { return row_y(r) + K(28) + K(CURVE_H - 10) - (v - CS.lo) / lx_maxf(CS.hi - CS.lo, 1e-6f) * K(CURVE_H - 20); }
+static void fit_curve(const LxShot *h, int r) {
+    if (CS.drag >= DRAG_CAM_KEY && CS.drag <= DRAG_CAM_OUT) return;   /* it holds still under the hand */
+    float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i <= 120; i++) {
+        LxVec3 per, v = lx_shot_row_at(&h->rows[r], h->length * (float)i / 120, &per);
+        if (!CS.values) { lo = 0; hi = lx_maxf(hi, lx_len3(per)); continue; }
+        for (int a = 0; a < 3; a++) if (axis_on(r, a)) { lo = lx_minf(lo, axis_of(v, a)); hi = lx_maxf(hi, axis_of(v, a)); }
+    }
+    static const float LEAST[LX_SHOT_ROWS] = {0.4f, 4, 4};
+    if (!CS.values) hi = lx_maxf(hi * 1.18f, LEAST[r]);
+    else {
+        float pad = lx_maxf((hi - lo) * 0.12f, (LEAST[r] - (hi - lo)) * 0.5f);
+        lo -= pad;
+        hi += pad;
+    }
+    CS.lo = lo;
+    CS.hi = hi;
+}
+/* a key's handle in the curves: a fixed length on screen, along the curve */
+static void handle_at(const LxShot *h, int r, int key, int a, bool out, float start, float *x, float *y) {
+    LxVec3 in, o;
+    lx_shot_slopes(&h->rows[r], key, &in, &o);
+    const LxShotKey *k = &h->rows[r].keys[key];
+    float dx = CS.pps * ui_scale(ED.ui), dy = -axis_of(out ? o : in, a) / lx_maxf(CS.hi - CS.lo, 1e-6f) * K(CURVE_H - 20), len = sqrtf(dx * dx + dy * dy);
+    const LxShotRow *w = &h->rows[r];
+    float gap = out ? (key + 1 < w->count ? k[1].time - k->time : 1) : (key > 0 ? k->time - k[-1].time : 1);
+    float s = lx_minf(K(38) / lx_maxf(len, 1e-3f), gap * 0.45f) * (out ? 1.0f : -1.0f);   /* short of the next key */
+    *x = tx(start + k->time) + dx * s;
+    *y = curve_y(r, axis_of(k->v, a)) + dy * s;
+}
+static float key_speed(const LxShotRow *w, int key) {
+    LxVec3 in, out;
+    lx_shot_slopes(w, key, &in, &out);
+    return lx_maxf(key > 0 ? lx_len3(in) : 0, key + 1 < w->count ? lx_len3(out) : 0);
+}
+
 static void fit_timeline(void) {
     LxCutscene *c = film();
     if (!c || !CS.timeline || CS.timeline->cw < 50) return;
@@ -1084,9 +1466,51 @@ static void fit_timeline(void) {
     CS.scroll = 0;
 }
 
-typedef struct TLHit { int kind; int track, item; } TLHit;   /* kind: a DRAG_ value; track -1 = the shots */
+#define CAM_TRACK (-3)
+typedef struct TLHit { int kind; int track, item; int row, shot, axis; } TLHit;   /* kind: a DRAG_ value; track -1 = the shots, CAM_TRACK = a row of the camera's */
+static bool cam_hit(LxCutscene *c, LxVec2 m, TLHit *h) {
+    for (int r = 0; r < LX_SHOT_ROWS; r++) {
+        float y = row_y(r);
+        if (m.y < y || m.y >= y + row_h(r) + K(3) || m.y < shots_y() + shots_h()) continue;
+        h->track = CAM_TRACK;
+        h->row = r;
+        if (m.x < lane_x()) return true;
+        if (m.y < y + K(28)) {
+            for (int i = 0; i < c->shot_count; i++) {
+                if (c->shots[i].move != LX_SHOT_KEYS) continue;
+                float start = lx_cutscene_shot_start(c, i);
+                const LxShotRow *w = &c->shots[i].rows[r];
+                for (int k = w->count - 1; k >= 0; k--)
+                    if (w->keys[k].time <= c->shots[i].length + 1e-3f && fabsf(m.x - tx(start + w->keys[k].time)) <= K(7)) { h->kind = DRAG_CAM_KEY; h->shot = i; h->item = k; return true; }
+            }
+            return true;
+        }
+        int i = curve_shot(c);
+        if (i < 0) return true;
+        h->shot = i;
+        const LxShot *q = &c->shots[i];
+        const LxShotRow *w = &q->rows[r];
+        float start = lx_cutscene_shot_start(c, i);
+        if (!CS.values) {
+            for (int k = w->count - 1; k >= 0; k--)
+                if (fabsf(m.x - tx(start + w->keys[k].time)) <= K(8) && fabsf(m.y - curve_y(r, key_speed(w, k))) <= K(9)) { h->kind = DRAG_CAM_SPEED; h->item = k; return true; }
+            return true;
+        }
+        if (CS.cam_row == r && CS.cam_item >= 0 && CS.cam_item < w->count && CS.sel == SEL_SHOT)
+            for (int a = 0; a < 3; a++) for (int o = 0; o < 2; o++) {
+                if (!axis_on(r, a) || (o ? CS.cam_item + 1 >= w->count : CS.cam_item == 0)) continue;
+                float x, hy;
+                handle_at(q, r, CS.cam_item, a, o == 1, start, &x, &hy);
+                if (fabsf(m.x - x) <= K(7) && fabsf(m.y - hy) <= K(7)) { h->kind = o ? DRAG_CAM_OUT : DRAG_CAM_IN; h->item = CS.cam_item; h->axis = a; return true; }
+            }
+        for (int k = w->count - 1; k >= 0; k--) for (int a = 0; a < 3; a++)
+            if (axis_on(r, a) && fabsf(m.x - tx(start + w->keys[k].time)) <= K(7) && fabsf(m.y - curve_y(r, axis_of(w->keys[k].v, a))) <= K(7)) { h->kind = DRAG_CAM_POINT; h->item = k; h->axis = a; return true; }
+        return true;
+    }
+    return false;
+}
 static TLHit tl_hit(LxCutscene *c, LxVec2 m) {
-    TLHit h = {DRAG_NONE, -2, -1};
+    TLHit h = {DRAG_NONE, -2, -1, 0, -1, 0};
     UiNode *n = CS.timeline;
     if (m.y < n->y + K(RULER_H)) { h.kind = m.x >= lane_x() ? DRAG_SCRUB : DRAG_NONE; return h; }
     float grab = K(5);
@@ -1101,6 +1525,7 @@ static TLHit tl_hit(LxCutscene *c, LxVec2 m) {
         }
         return h;
     }
+    if (CS.mode == MODE_SHOTS) { if (any_keyed(c)) cam_hit(c, m, &h); return h; }
     for (int i = 0; i < c->track_count; i++) {
         const LxCutTrack *t = &c->tracks[i];
         if (!shown(t)) continue;
@@ -1138,6 +1563,75 @@ static float snap_time(LxCutscene *c, float t, bool playhead) {
 static void m_mute(UiNode *n) { LxCutTrack *t = track_at(film(), (int)n->tag); if (t) { t->muted = !t->muted; changed_now(); } }
 static void m_del_track(UiNode *n) { pick(SEL_TRACK, (int)n->tag, -1); delete_selected(); }
 static void m_add_here(UiNode *n) { add_item((int)n->tag, CS.time); }
+static void pick_cam_key(LxCutscene *c, int shot, int row, int item, bool jump) {
+    pick(SEL_SHOT, -1, shot);
+    CS.cam_row = row;
+    CS.cam_item = item;
+    ED.inspector_dirty = true;
+    if (jump) { go_to(lx_cutscene_shot_start(c, shot) + lx_minf(c->shots[shot].rows[row].keys[item].time, c->shots[shot].length - 0.0005f)); CS.loose = false; }
+}
+/* a keyframe on one row that leaves the movement as it is */
+static void add_cam_key(LxCutscene *c, int shot, int row, float t) {
+    LxShot *h = &c->shots[shot];
+    LxShotRow *w = &h->rows[row];
+    LxVec3 per, v = lx_shot_row_at(w, t, &per);
+    bool between = w->count && t > w->keys[0].time && t < w->keys[w->count - 1].time;
+    if (key_near(w, t, 0.006f) >= 0) return;
+    /* its neighbours keep the slopes they have now, or the new key would bend them */
+    LxVec3 in, out, at_a = lx_v3(0, 0, 0), at_b = at_a;
+    int b = 0;
+    while (b < w->count && w->keys[b].time < t) b++;
+    if (between) { lx_shot_slopes(w, b - 1, &in, &at_a); lx_shot_slopes(w, b, &at_b, &out); }
+    bool held = between && w->keys[b - 1].out.kind == LX_SLOPE_HOLD;
+    int k = lx_shot_set_key(h, row, t, v);
+    if (k < 0) return;
+    if (held) w->keys[k].out.kind = LX_SLOPE_HOLD;
+    else if (between) {
+        LxShotSide q = {LX_SLOPE_FREE, per};
+        w->keys[k].in = w->keys[k].out = q;
+        q.v = at_a; w->keys[k - 1].out = q;
+        q.v = at_b; w->keys[k + 1].in = q;
+    }
+    touched(h);
+    pick_cam_key(c, shot, row, k, true);
+    changed_now();
+}
+static void m_feel(UiNode *n) { feel_picked((int)n->tag); }
+static void m_del_key(UiNode *n) { delete_cam_key(n->tag == 1); }
+static void m_stretch(UiNode *n) {
+    LX_UNUSED(n);
+    LxShot *h = sel_shot(film());
+    float last = 0;
+    for (int r = 0; h && r < LX_SHOT_ROWS; r++) if (h->rows[r].count) last = lx_maxf(last, h->rows[r].keys[h->rows[r].count - 1].time);
+    if (!h || last < 0.05f || !can_edit()) return;
+    lx_shot_stretch(h, h->length / last);
+    touched(h);
+    changed_now();
+}
+static void m_key_here(UiNode *n) { LX_UNUSED(n); key_camera(); }
+static void cam_menu(LxCutscene *c, TLHit h) {
+    LxVec2 m = lx_mouse_pos();
+    if (h.item < 0) {
+        UiNode *p = ui_popup(ED.ui, m.x, m.y, 250);
+        mitem(p, "Keyframe at the Playhead", "K", UI_ICON_KEY, m_key_here);
+        mitem(p, "Stretch Keyframes to Fit the Shot", NULL, UI_ICON_SCALE, m_stretch)->disabled = curve_shot(c) < 0 || !sel_shot(c);
+        return;
+    }
+    pick_cam_key(c, h.shot, h.row, h.item, false);
+    UiNode *p = ui_popup(ED.ui, m.x, m.y, 230);
+    for (int i = 0; i < FEELS; i++) {
+        UiNode *it = ui_menu_item(ED.ui, p, FEEL[i], NULL, m_feel);
+        it->tag = i;
+        lx_strcpy(it->tooltip, sizeof it->tooltip, FEEL_TIP[i]);
+    }
+    ui_menu_separator(ED.ui, p);
+    mitem(p, "Stretch Keyframes to Fit the Shot", NULL, UI_ICON_SCALE, m_stretch);
+    mitem(p, "Delete Keyframe", "Del", UI_ICON_TRASH, m_del_key);
+    char only[48];
+    snprintf(only, sizeof only, "Delete Only Its %s", ROW_NAME[h.row]);
+    mitem(p, only, "Ctrl+Del", UI_ICON_TRASH, m_del_key)->tag = 1;
+}
+
 static void timeline_right(UiNode *n) {
     LX_UNUSED(n);
     LxCutscene *c = film();
@@ -1145,6 +1639,7 @@ static void timeline_right(UiNode *n) {
     LxVec2 m = lx_mouse_pos();
     TLHit h = tl_hit(c, m);
     if (h.track == -1 && h.item >= 0) { shot_menu(c, h.item); return; }
+    if (h.track == CAM_TRACK && m.x >= lane_x()) { cam_menu(c, h); return; }
     LxCutTrack *t = track_at(c, h.track);
     if (!t) return;
     if (h.item >= 0) pick(t->kind == LX_TRACK_MOVE ? SEL_KEY : SEL_CLIP, h.track, h.item);
@@ -1163,6 +1658,96 @@ static void timeline_right(UiNode *n) {
     it->tag = h.track;
 }
 
+/* the head of a row: open it, add a keyframe; and, open, what its curves show */
+static void cam_head_click(LxCutscene *c, int r, LxVec2 m) {
+    float y = row_y(r), x = CS.timeline->x;
+    if (m.y < y + K(28)) {
+        if (m.x > lane_x() - K(30)) {
+            int i = curve_shot(c);
+            if (i >= 0) {
+                float start = lx_cutscene_shot_start(c, i);
+                if (CS.time >= start - 1e-3f && CS.time <= start + c->shots[i].length + 1e-3f) add_cam_key(c, i, r, into_shot(c, i));
+            }
+        } else { CS.row_open = CS.row_open == r ? -1 : r; CS.only = -1; CS.show_row = true; }
+        return;
+    }
+    float by = y + K(28) + K(8);
+    if (m.y >= by && m.y < by + K(22)) CS.values = m.x >= x + K(12) + K(66);
+    else if (CS.values && r != LX_SHOT_ROW_LENS)
+        for (int a = 0; a < 3; a++) if (m.y >= by + K(32 + 24 * a) && m.y < by + K(54 + 24 * a)) CS.only = CS.only == a ? -1 : a;
+}
+static LxShotRow g_drag_rows[LX_SHOT_ROWS];   /* as they were when the drag began: each frame starts from them */
+static void drag_camera(LxCutscene *c, LxVec2 m, float at) {
+    if (!CS.moved || CS.drag_shot < 0 || CS.drag_shot >= c->shot_count) return;
+    LxShot *h = &c->shots[CS.drag_shot];
+    int r = CS.cam_row, k = CS.drag_item;
+    if (h->move != LX_SHOT_KEYS || k < 0 || k >= g_drag_rows[r].count) return;
+    memcpy(h->rows, g_drag_rows, sizeof g_drag_rows);
+    LxShotRow *w = &h->rows[r];
+    float start = lx_cutscene_shot_start(c, CS.drag_shot);
+    bool ctrl = lx_key_down(LX_KEY_CTRL), alt = lx_key_down(LX_KEY_ALT), shift = lx_key_down(LX_KEY_SHIFT);
+    LxVec3 in, out;
+    lx_shot_slopes(w, k, &in, &out);
+    float mx = fabsf(m.x - CS.press.x), my = fabsf(m.y - CS.press.y);
+    bool sideways = CS.drag == DRAG_CAM_KEY || (CS.drag == DRAG_CAM_POINT && (!shift || mx > my)), upright = CS.drag == DRAG_CAM_POINT && (!shift || my >= mx);
+    if (CS.drag == DRAG_CAM_SPEED) {
+        float was = key_speed(w, k), to = lx_maxf(0, was - (m.y - CS.press.y) / K(CURVE_H - 20) * (CS.hi - CS.lo));
+        LxVec3 dir = lx_len3(out) > 1e-4f ? out : in;
+        if (lx_len3(dir) < 1e-4f) {   /* it stands still here: it will move along the line between its neighbours */
+            const LxShotKey *a = &w->keys[lx_maxi(k - 1, 0)], *b = &w->keys[lx_mini(k + 1, w->count - 1)];
+            dir = lx_sub3(b->v, a->v);
+        }
+        if (to < (CS.hi - CS.lo) * 0.03f) to = 0;   /* near enough to nothing is a stop */
+        LxShotSide q = {LX_SLOPE_FREE, lx_len3(dir) > 1e-6f ? lx_scale3(lx_norm3(dir), to) : lx_v3(0, 0, 0)};
+        if (to == 0) q = side_of(0);
+        w->keys[k].in = w->keys[k].out = q;
+    } else if (CS.drag == DRAG_CAM_IN || CS.drag == DRAG_CAM_OUT) {
+        bool o = CS.drag == DRAG_CAM_OUT;
+        float dx = m.x - tx(start + w->keys[k].time), dy = m.y - curve_y(r, axis_of(w->keys[k].v, CS.drag_axis));
+        dx = o ? lx_maxf(dx, K(3)) : lx_minf(dx, -K(3));
+        float slope = (-dy / K(CURVE_H - 20) * (CS.hi - CS.lo)) / (dx / (CS.pps * ui_scale(ED.ui)));
+        LxVec3 v = o ? out : in;
+        if (shift) slope = 0;
+        set_axis(&v, CS.drag_axis, slope);
+        LxShotSide q = {LX_SLOPE_FREE, v};
+        if (o) w->keys[k].out = q; else w->keys[k].in = q;
+        if (!alt) {   /* both sides turn together, so it stays smooth. Alt breaks them apart */
+            LxVec3 other = o ? in : out;
+            set_axis(&other, CS.drag_axis, slope);
+            q.v = other;
+            if (o) w->keys[k].in = q; else w->keys[k].out = q;
+        }
+    }
+    if (upright) {
+        LxVec3 v = w->keys[k].v;
+        set_axis(&v, CS.drag_axis, axis_of(v, CS.drag_axis) - (m.y - CS.press.y) / K(CURVE_H - 20) * (CS.hi - CS.lo));
+        if (r == LX_SHOT_ROW_LENS) v.x = lx_clampf(v.x, 8, 400);
+        w->keys[k].v = v;
+    }
+    if (sideways) {
+        float to = lx_clampf(snap_time(c, at - CS.drag_off, false) - start, 0, h->length), from = CS.drag_time;
+        for (int q = 0; q < LX_SHOT_ROWS; q++) {
+            if (q != r && ctrl) continue;
+            int i = key_near(&h->rows[q], from, 0.006f);
+            if (i < 0 || fabsf(to - from) < 1e-4f) continue;
+            int there = key_near(&h->rows[q], to, 0.006f);
+            if (there >= 0 && there != i) continue;   /* it may pass others, but not land on one */
+            LxShotKey old = h->rows[q].keys[i];
+            lx_shot_remove_key(h, q, i);
+            int j = lx_shot_set_key(h, q, to, old.v);
+            if (j < 0) continue;
+            h->rows[q].keys[j].in = old.in;
+            h->rows[q].keys[j].out = old.out;
+            h->rows[q].keys[j].v = old.v;
+            if (q == r) CS.cam_item = j;
+        }
+        CS.time = start + lx_clampf(w->keys[lx_clampi(CS.cam_item, 0, w->count - 1)].time, 0, h->length - 0.0005f);
+    }
+    CS.loose = false;
+    touched(h);
+    changed();
+}
+
 static void timeline_frame(UiNode *n) {
     LxCutscene *c = film();
     if (!c || !tab_open() || !can_edit()) { if (CS.drag >= DRAG_SCRUB && CS.drag <= DRAG_PAN) CS.drag = DRAG_NONE; return; }
@@ -1175,7 +1760,13 @@ static void timeline_frame(UiNode *n) {
     /* lanes that don't fit scroll */
     float rows = 0;
     for (int i = 0; i < c->track_count; i++) if (shown(&c->tracks[i])) rows += lane_h() + K(3);
+    if (CS.mode == MODE_SHOTS && any_keyed(c)) for (int i = 0; i < LX_SHOT_ROWS; i++) rows += row_h(i) + K(3);
     CS.vmax = lx_maxf(0, K(RULER_H) + shots_h() + K(10) + rows - n->ch);
+    if (CS.show_row && CS.row_open >= 0) {   /* the row just opened comes into view, once the panel has made room */
+        float low = row_y(CS.row_open) + row_h(CS.row_open) + K(6) - n->y - n->ch;
+        if (low > 0) CS.vscroll += low;
+        if (CS.carousel->hidden) CS.show_row = false;
+    }
     CS.vscroll = lx_clampf(CS.vscroll, 0, CS.vmax);
     float wheel = hot ? lx_mouse_wheel() : 0;
     if (wheel != 0 && CS.drag == DRAG_NONE) {
@@ -1204,7 +1795,23 @@ static void timeline_frame(UiNode *n) {
         CS.drag_track = h.track;
         CS.drag_item = h.item;
         LxCutTrack *t = track_at(c, h.track);
-        if (h.track == -1) {
+        if (h.track == CAM_TRACK) {
+            if (m.x < lane_x()) { cam_head_click(c, h.row, m); CS.drag = DRAG_NONE; }
+            else if (h.item >= 0) {
+                pick_cam_key(c, h.shot, h.row, h.item, true);
+                CS.drag = h.kind;
+                CS.drag_shot = h.shot;
+                CS.drag_axis = h.axis;
+                CS.drag_time = c->shots[h.shot].rows[h.row].keys[h.item].time;
+                CS.drag_off = t_of(m.x) - lx_cutscene_shot_start(c, h.shot) - CS.drag_time;
+                memcpy(g_drag_rows, c->shots[h.shot].rows, sizeof g_drag_rows);
+            } else if (dbl) {
+                float when = lx_clampf(t_of(m.x), 0, len);
+                int i = lx_cutscene_shot_at(c, when);
+                if (i >= 0 && c->shots[i].move == LX_SHOT_KEYS) add_cam_key(c, i, h.row, roundf((when - lx_cutscene_shot_start(c, i)) * FPS) / FPS);
+                CS.drag = DRAG_NONE;
+            } else CS.drag = DRAG_SCRUB;
+        } else if (h.track == -1) {
             if (h.item >= 0) pick_shot(h.item, false);
             else if (m.x < lane_x()) pick(SEL_FILM, -1, -1);
             if (h.kind == DRAG_NONE && m.x >= lane_x()) CS.drag = DRAG_SCRUB;
@@ -1227,12 +1834,13 @@ static void timeline_frame(UiNode *n) {
         CS.snap_line = -1;
         return;
     }
-    if (fabsf(m.x - CS.press.x) > K(3)) CS.moved = true;
+    if (fabsf(m.x - CS.press.x) > K(3) || (CS.drag >= DRAG_CAM_KEY && CS.drag <= DRAG_CAM_OUT && fabsf(m.y - CS.press.y) > K(3))) CS.moved = true;
     float at = t_of(m.x);
     LxCutTrack *t = track_at(c, CS.drag_track);
     switch (CS.drag) {
     case DRAG_PAN: CS.scroll = lx_maxf(0, CS.scroll - md.x / (CS.pps * ui_scale(ui))); break;
     case DRAG_SCRUB: go_to(lx_minf(at, len)); break;
+    case DRAG_CAM_KEY: case DRAG_CAM_POINT: case DRAG_CAM_SPEED: case DRAG_CAM_IN: case DRAG_CAM_OUT: drag_camera(c, m, at); break;
     case DRAG_TRIM:
         if (CS.moved && CS.drag_item < c->shot_count) {
             float start = lx_cutscene_shot_start(c, CS.drag_item), end = roundf(at * FPS) / FPS;
@@ -1292,6 +1900,144 @@ static void draw_wave(UiCtx *ui, const char *ref, float x, float y, float w, flo
         for (int i = a; i < b; i += skip) peak = lx_maxf(peak, fabsf(s->samples[i]));
         float ph = lx_maxf(K(1), lx_minf(peak, 1) * h);
         ui_draw_rect(ui, px, y + (h - ph) * 0.5f, step * 0.6f, ph, col, 0);
+    }
+}
+
+static void diamond(UiCtx *ui, float x, float y, float r, uint32_t col) {
+    ui_draw_triangle(ui, x - r, y, x, y - r, x + r, y, col);
+    ui_draw_triangle(ui, x - r, y, x + r, y, x, y + r, col);
+}
+static void curves_draw(LxCutscene *c, UiCtx *ui, int r, float lx0, float right) {
+    const UiTheme *t = ui_theme(ui);
+    float y = row_y(r) + K(28), h = K(CURVE_H), x = CS.timeline->x;
+    ui_flat_begin(ui);
+    ui_draw_rect(ui, lx0, y, right - lx0, h, UI_HEX(0x121316), 0);
+    ui_draw_rect(ui, x, y, K(HEAD_W) - 1, h, UI_HEX(0x1c1d21), 0);
+    ui_draw_rect(ui, x, y, K(3), h, UI_HEX(ROW_COL[r]), 0);
+    /* Speed | Curves */
+    float by = y + K(8), bx = x + K(12);
+    for (int i = 0; i < 2; i++) {
+        bool on = CS.values == (i == 1);
+        ui_draw_rect(ui, bx + K(66) * (float)i, by, K(64), K(22), on ? t->selection : UI_HEX(0x2a2c31), K(4));
+    }
+    ui_flat_end(ui);
+    for (int i = 0; i < 2; i++) {
+        const char *s = i ? "Curves" : "Speed";
+        ui_draw_text(ui, UI_FONT_SMALL, bx + K(66) * (float)i + (K(64) - ui_text_width(ui, UI_FONT_SMALL, s)) * 0.5f, by + (K(22) - ui_line_height(ui, UI_FONT_SMALL)) * 0.5f, s, t->text);
+    }
+    int si = curve_shot(c);
+    if (CS.values && r != LX_SHOT_ROW_LENS) {
+        static const char *NAMES[2][3] = {{"X", "Y   height", "Z"}, {"X   up and down", "Y   side to side", "Z   tilt"}};
+        for (int a = 0; a < 3; a++) {
+            float ay = by + K(32 + 24 * a);
+            if (CS.only == a) { ui_flat_begin(ui); ui_draw_rect(ui, bx - K(4), ay, K(138), K(22), UI_HEX(0x2a2d35), K(4)); ui_flat_end(ui); }
+            ui_draw_circle(ui, bx + K(6), ay + K(11), K(4), ui_alpha(UI_HEX(AXIS_COL[a]), axis_on(r, a) ? 1 : 0.3f), 14);
+            ui_draw_text(ui, UI_FONT_SMALL, bx + K(18), ay + (K(22) - ui_line_height(ui, UI_FONT_SMALL)) * 0.5f, NAMES[r][a], axis_on(r, a) ? t->text : t->text_disabled);
+        }
+    } else if (!CS.values && si >= 0) {
+        static const char *HINT[2] = {"Drag a point up to rush", "past it, down to stop on it"};
+        for (int i = 0; i < 2; i++) ui_draw_text(ui, UI_FONT_SMALL, bx, by + K(34 + 17 * i), HINT[i], t->text_dim);
+    }
+    if (si < 0) {
+        ui_draw_text(ui, UI_FONT_SMALL, lx0 + K(14), y + K(14), "This shot has no keyframes", t->text_dim);
+        return;
+    }
+    const LxShot *q = &c->shots[si];
+    const LxShotRow *w = &q->rows[r];
+    fit_curve(q, r);
+    float start = lx_cutscene_shot_start(c, si), x0 = tx(start), x1 = tx(start + q->length);
+    ui_push_clip(ui, lx0, y, right - lx0, h);
+    ui_flat_begin(ui);
+    ui_draw_rect(ui, x0, y, x1 - x0, h, UI_RGBA(255, 255, 255, 7), 0);
+    ui_flat_end(ui);
+    /* a few level lines with their numbers */
+    float span = CS.hi - CS.lo, step = powf(10, floorf(log10f(span / 3)));
+    if (span / step > 7) step *= 2.5f;
+    if (span / step > 5) step *= 2;
+    static const char *UNIT[2][LX_SHOT_ROWS] = {{" m/s", "\xc2\xb0/s", " mm/s"}, {" m", "\xc2\xb0", " mm"}};
+    for (int i = (int)ceilf(CS.lo / step); (float)i * step <= CS.hi && i < (int)ceilf(CS.lo / step) + 12; i++) {
+        float ly = curve_y(r, (float)i * step);
+        ui_draw_rect(ui, lx0, ly, right - lx0, 1, UI_RGBA(255, 255, 255, i == 0 ? 26 : 11), 0);
+        char b[32];
+        snprintf(b, sizeof b, "%g%s", (double)((float)i * step), UNIT[CS.values][r]);
+        float bw = ui_text_width(ui, UI_FONT_SMALL, b), lh = ui_line_height(ui, UI_FONT_SMALL);   /* beside the shot if there is room, else in it */
+        if (x0 - lx0 > bw + K(14)) ui_draw_text(ui, UI_FONT_SMALL, x0 - bw - K(8), ly - lh * 0.5f, b, t->text_dim);
+        else ui_draw_text(ui, UI_FONT_SMALL, lx_maxf(lx0, x0) + K(5), ly - lh, b, t->text_disabled);
+    }
+    int from = (int)lx_maxf(x0, lx0), to = (int)lx_minf(x1, right);
+    float pace = K(3);
+    for (int a = 0; a < (CS.values ? 3 : 1); a++) {
+        if (CS.values && !axis_on(r, a)) continue;
+        uint32_t col = !CS.values || r == LX_SHOT_ROW_LENS ? UI_HEX(ROW_COL[r]) : UI_HEX(AXIS_COL[a]);
+        col = ui_lerp_color(col, 0xffffffffu, 0.12f);
+        float px = 0, py = 0;
+        bool have = false;
+        for (float sx = (float)from; sx <= (float)to + pace; sx += pace) {
+            float at = lx_clampf(t_of(lx_minf(sx, (float)to)) - start, 0, q->length);
+            LxVec3 per, v = lx_shot_row_at(w, at, &per);
+            float cy = curve_y(r, CS.values ? axis_of(v, a) : lx_len3(per));
+            if (have) ui_draw_line(ui, px, py, lx_minf(sx, (float)to), cy, K(1.8f), col);
+            px = lx_minf(sx, (float)to);
+            py = cy;
+            have = true;
+        }
+        for (int k = 0; k < w->count; k++) {
+            if (w->keys[k].time > q->length + 1e-3f) break;
+            float kx = tx(start + w->keys[k].time), ky = curve_y(r, CS.values ? axis_of(w->keys[k].v, a) : key_speed(w, k));
+            bool sel = CS.sel == SEL_SHOT && CS.item == si && CS.cam_row == r && CS.cam_item == k;
+            if (sel && CS.values)
+                for (int o = 0; o < 2; o++) {
+                    if (o ? k + 1 >= w->count : k == 0) continue;
+                    float hx, hy;
+                    handle_at(q, r, k, a, o == 1, start, &hx, &hy);
+                    ui_draw_line(ui, kx, ky, hx, hy, K(1.2f), UI_RGBA(255, 255, 255, 150));
+                    ui_draw_circle(ui, hx, hy, K(3.5f), UI_HEX(0xffffff), 14);
+                }
+            ui_draw_circle(ui, kx, ky, K(sel ? 6 : 5), UI_HEX(0x121316), 18);
+            ui_draw_circle(ui, kx, ky, K(sel ? 4.8f : 3.8f), sel ? UI_HEX(0xffffff) : col, 18);
+        }
+    }
+    ui_pop_clip(ui);
+}
+static void camera_rows_draw(LxCutscene *c, UiCtx *ui, float lx0, float right) {
+    const UiTheme *t = ui_theme(ui);
+    float x = CS.timeline->x;
+    for (int r = 0; r < LX_SHOT_ROWS; r++) {
+        float y = row_y(r), h = K(28), cy = y + h * 0.5f;
+        bool open = CS.row_open == r;
+        uint32_t col = UI_HEX(ROW_COL[r]);
+        ui_flat_begin(ui);
+        ui_draw_rect(ui, x, y, K(HEAD_W) - 1, h, open ? UI_HEX(0x2a2d35) : UI_HEX(0x23242a), 0);
+        ui_draw_rect(ui, x, y, K(3), h, col, 0);
+        ui_draw_rect(ui, lx0, y, right - lx0, h, UI_RGBA(255, 255, 255, open ? 10 : 5), 0);
+        ui_flat_end(ui);
+        ui_draw_icon(ui, open ? UI_ICON_CHEVRON_DOWN : UI_ICON_CHEVRON_RIGHT, x + K(8), cy - K(6), K(12), t->text_dim);
+        ui_draw_icon(ui, ROW_ICON[r], x + K(25), cy - K(7), K(14), col);
+        ui_draw_text(ui, UI_FONT_BODY, x + K(46), y + (h - ui_line_height(ui, UI_FONT_BODY)) * 0.5f, ROW_NAME[r], t->text);
+        ui_draw_icon(ui, UI_ICON_PLUS, lx0 - K(24), cy - K(6.5f), K(13), t->text_dim);
+        ui_push_clip(ui, lx0, y, right - lx0, h);
+        for (int i = 0; i < c->shot_count; i++) {
+            const LxShot *q = &c->shots[i];
+            if (q->move != LX_SHOT_KEYS) continue;
+            const LxShotRow *w = &q->rows[r];
+            float start = lx_cutscene_shot_start(c, i), end = tx(start + q->length);
+            bool on = CS.sel == SEL_SHOT && CS.item == i;
+            uint32_t fill = ui_lerp_color(col, UI_HEX(0x191a1d), on ? 0.3f : 0.6f);
+            for (int k = 0; k + 1 < w->count; k++) {   /* moving: a bar. Still: a line */
+                float x0 = tx(start + w->keys[k].time), x1 = lx_minf(tx(start + w->keys[k + 1].time), end);
+                if (x1 <= x0) break;
+                bool still = w->keys[k].out.kind == LX_SLOPE_HOLD || lx_len3(lx_sub3(w->keys[k].v, w->keys[k + 1].v)) < 1e-4f;
+                ui_draw_rect(ui, x0, cy - K(still ? 0.75f : 4), x1 - x0, K(still ? 1.5f : 8), ui_alpha(fill, 0.8f), still ? 0 : K(2.5f));
+            }
+            for (int k = 0; k < w->count && w->keys[k].time <= q->length + 1e-3f; k++) {
+                float kx = tx(start + w->keys[k].time);
+                bool sel = on && CS.cam_item >= 0 && CS.cam_row == r && CS.cam_item == k;
+                if (sel) diamond(ui, kx, cy, K(8.5f), t->accent_top);
+                diamond(ui, kx, cy, K(6), sel ? UI_HEX(0xffffff) : ui_lerp_color(col, 0xffffffffu, on ? 0.3f : 0));
+            }
+        }
+        ui_pop_clip(ui);
+        if (open) curves_draw(c, ui, r, lx0, right);
     }
 }
 
@@ -1383,7 +2129,10 @@ static void timeline_draw(UiNode *n, UiCtx *ui) {
     if (!rows && CS.mode != MODE_SHOTS) {
         const char *hint = CS.mode == MODE_ANIMATE ? "Press Add to move an object or play a character's animation" : "Press Add for sound, music or subtitles";
         ui_draw_text(ui, UI_FONT_BODY, lx0 + K(20), shots_y() + shots_h() + K(18), hint, t->text_dim);
-    } else if (CS.mode == MODE_SHOTS) {
+    } else if (CS.mode == MODE_SHOTS && any_keyed(c)) camera_rows_draw(c, ui, lx0, right);
+    else if (CS.mode == MODE_SHOTS) {
+        const char *how = "To animate this camera: switch on Auto Key, move along the timeline, and fly to where it should be";
+        ui_draw_text(ui, UI_FONT_SMALL, lx0 + K(10), shots_y() + shots_h() + K(30), how, t->text_disabled);
         const char *hint = "Drag a shot's edge to trim it   ·   Wheel to zoom   ·   Space to play   ·   Right-drag the picture to fly the camera";
         ui_draw_text(ui, UI_FONT_SMALL, lx0 + K(10), shots_y() + shots_h() + K(12), hint, t->text_disabled);
     }
@@ -1445,7 +2194,7 @@ static void timeline_draw(UiNode *n, UiCtx *ui) {
 /* ======================================================================
  *  the Inspector
  * ====================================================================== */
-static const char *MOVES[] = {"Still", "Move, start to end", "Orbit"};
+static const char *MOVES[] = {"Still", "Move, start to end", "Orbit", "Keyframes"};
 static const char *CUTS[] = {"Cut", "Blend", "Fade through black"};
 static const char *EASES[] = {"Even", "Ease in", "Ease out", "Ease in and out", "Overshoot", "Spring", "Bounce"};
 static const char *SHAPES[] = {"No bars", "Widescreen  1.85", "Cinema  2.39", "Epic  2.76", "Custom"};
@@ -1459,8 +2208,11 @@ static void write_shot(UiNode *n) {
     float length = CS.shot.length;
     bool same_lens = h->a.lens_mm == h->b.lens_mm;
     CS.shot.length = h->length;
+    memcpy(CS.shot.rows, h->rows, sizeof h->rows);   /* those are changed on the timeline */
+    bool by_hand = memcmp(&CS.shot.a, &h->a, sizeof h->a) || memcmp(&CS.shot.b, &h->b, sizeof h->b) || CS.shot.ease != h->ease || CS.shot.orbit != h->orbit;
     if (same_lens && CS.shot.b.lens_mm == h->b.lens_mm && CS.shot.a.lens_mm != h->a.lens_mm) CS.shot.b.lens_mm = CS.shot.a.lens_mm;   /* no zoom unless asked for */
     *h = CS.shot;
+    if (by_hand) touched(h);
     set_length(c, CS.item, length);
     CS.shot = *h;
     changed();
@@ -1468,8 +2220,91 @@ static void write_shot(UiNode *n) {
 static void write_shot_rebuild(UiNode *n) { write_shot(n); ED.inspector_dirty = true; }
 static void move_changed(UiNode *n) {
     LxShot *h = sel_shot(film());
-    if (h && CS.shot.move != LX_SHOT_MOVE) CS.pose_b = false;
+    if (!h || !can_edit()) return;
+    LxShotMove to = CS.shot.move;
+    if (to != LX_SHOT_MOVE) CS.pose_b = false;
+    if (to == LX_SHOT_KEYS || h->move == LX_SHOT_KEYS) {   /* the camera does what it did, written another way */
+        if (to == LX_SHOT_KEYS) lx_shot_to_keys(ED.scene, h);
+        else lx_shot_from_keys(h);
+        h->move = to;
+        touched(h);
+        CS.loose = false;
+        CS.cam_item = -1;
+        CS.shot = *h;
+        changed();
+        ED.inspector_dirty = true;
+        return;
+    }
+    if (to != h->move) touched(h);
+    CS.shot.setup = h->setup;
     write_shot_rebuild(n);
+}
+static void write_now(UiNode *n) {   /* a number typed for the camera at the playhead */
+    LX_UNUSED(n);
+    LxCutscene *c = film();
+    LxShot *h = sel_shot(c);
+    if (!h || h->move != LX_SHOT_KEYS || current_shot(c) != CS.item || !can_edit()) return;
+    key_pose(h, into_shot(c, CS.item), &CS.now, false);
+    CS.loose = false;
+    changed();
+}
+static void now_lens_btn(UiNode *n) { CS.now.lens_mm = (float)n->tag; write_now(n); }
+static void aim_changed(UiNode *n) { CS.shot.look_free = !CS.look_aim; write_shot_rebuild(n); }
+static void write_cam_key(UiNode *n) {
+    LX_UNUSED(n);
+    LxCutscene *c = film();
+    LxShotKey *k = sel_cam_key(c);
+    if (!k || !can_edit()) return;
+    LxShot *h = sel_shot(c);
+    LxShotRow *w = &h->rows[CS.cam_row];
+    float to = lx_clampf(CS.cam_key.time, 0, h->length), from = k->time;
+    k->v = CS.cam_key.v;
+    for (int r = 0; fabsf(to - from) > 1e-4f && r < LX_SHOT_ROWS; r++) {
+        int i = key_near(&h->rows[r], from, 0.006f);
+        if (i < 0 || key_near(&h->rows[r], to, 0.006f) >= 0) continue;
+        LxShotKey q = h->rows[r].keys[i];
+        lx_shot_remove_key(h, r, i);
+        i = lx_shot_set_key(h, r, to, q.v);
+        if (i < 0) continue;
+        h->rows[r].keys[i].in = q.in;
+        h->rows[r].keys[i].out = q.out;
+        if (r == CS.cam_row) CS.cam_item = i;
+    }
+    CS.time = lx_cutscene_shot_start(c, CS.item) + lx_minf(w->keys[CS.cam_item].time, h->length - 0.0005f);
+    touched(h);
+    changed();
+}
+static void feel_btn(UiNode *n) { feel_picked((int)n->tag); }
+static void del_key_btn(UiNode *n) { LX_UNUSED(n); delete_cam_key(false); }
+
+/* ---- the preset the shot was made with ---- */
+static void film_again(bool from_here) {
+    LxCutscene *c = film();
+    LxShot *h = sel_shot(c);
+    int preset = h ? lx_shot_preset_find(CS.shot.setup.preset) : -1;
+    if (!h || preset < 0 || !can_edit()) return;
+    h->setup = CS.shot.setup;
+    if (from_here) h->setup.placed = false;
+    film_preset(c, CS.item, preset);
+    CS.shot = *h;
+    changed();
+}
+static void setup_changed(UiNode *n) { LX_UNUSED(n); film_again(false); }
+static void setup_back(UiNode *n) { LX_UNUSED(n); film_again(false); ED.inspector_dirty = true; }
+static void person_changed(const char *slot, char *name, size_t cap) {
+    LxEntity e = object_from_value(slot);
+    if (e) unique_name(e);
+    lx_strcpy(name, cap, e ? lx_entity_name(ED.scene, e) : "");
+    film_again(true);
+    ED.inspector_dirty = true;
+}
+static void subject_changed(UiNode *n) { LX_UNUSED(n); person_changed(CS.subject_slot, CS.shot.setup.subject, LX_NAME_MAX); }
+static void partner_changed(UiNode *n) { LX_UNUSED(n); person_changed(CS.partner_slot, CS.shot.setup.partner, LX_NAME_MAX); }
+static void subject_clear(UiNode *n) { CS.subject_slot[0] = 0; subject_changed(n); }
+static void partner_clear(UiNode *n) { CS.partner_slot[0] = 0; partner_changed(n); }
+static void preset_picture(UiNode *n) {
+    LxShot *h = sel_shot(film());
+    ed_shots_picture(n, h ? lx_shot_preset_find(h->setup.preset) : -1, n->parent && ui_is_inside(ED.ui, n->parent));
 }
 static void look_changed(UiNode *n) {
     LX_UNUSED(n);
@@ -1541,8 +2376,7 @@ static void lens_btn(UiNode *n) {
     p->lens_mm = (float)n->tag;
     write_shot(n);
 }
-static void quick_btn(UiNode *n) { quick_move((int)n->tag); }
-static void b_key(UiNode *n) { LX_UNUSED(n); key_track(CS.track); }
+static void b_key(UiNode *n) { LX_UNUSED(n); if (CS.mode == MODE_SHOTS) key_camera(); else key_track(CS.track); }
 
 static UiNode *num(UiNode *sec, const char *label, float *v, float step, float lo, float hi, void (*cb)(UiNode *), const char *tip) {
     UiNode *r = ed_prop_row(sec, label), *n = ui_number(ED.ui, r, v, step);
@@ -1620,7 +2454,76 @@ static UiNode *big_name(UiNode *body, UiIcon icon, uint32_t col, char *buf, int 
     return head;
 }
 
-static bool g_o_shot = true, g_o_cam = true, g_o_look = true, g_o_cut = true, g_o_bars = true, g_o_play = true, g_o_item = true;
+static bool g_o_preset = true, g_o_shot = true, g_o_cam = true, g_o_look = true, g_o_cut = true, g_o_bars = true, g_o_play = true, g_o_item = true;
+
+static void no_preset_draw(UiNode *n, UiCtx *ui) { ui_draw_icon(ui, UI_ICON_CAMERA, n->x + (n->cw - K(26)) * 0.5f, n->y + (n->ch - K(26)) * 0.5f, K(26), ui_theme(ui)->text_disabled); }
+static void preset_section(UiNode *sec, LxShot *h) {
+    UiCtx *ui = ED.ui;
+    const UiTheme *th = ui_theme(ui);
+    LxShotSetup *u = &CS.shot.setup;
+    int preset = lx_shot_preset_find(u->preset);
+    UiNode *top = ui_box(ui, sec, UI_ROW);
+    top->h = 72;
+    top->gap = 10;
+    top->radius = 6;
+    top->bg = th->field;
+    top->bg_hover = th->field_hover;
+    top->border = th->border;
+    top->cross_align = UI_ALIGN_CENTER;
+    ui_pad(top, 4, 4, 8, 4);
+    top->on_click = b_library;
+    lx_strcpy(top->tooltip, sizeof top->tooltip, "Choose from the shot library");
+    UiNode *img = ui_image(ui, top, 0);
+    img->w = 112;
+    img->h = 63;
+    img->bg = UI_HEX(0x1a1b1e);
+    if (preset >= 0) img->on_frame = preset_picture;
+    else img->on_draw = no_preset_draw;
+    UiNode *txt = ui_box(ui, top, UI_COL);
+    txt->grow = 1;
+    txt->gap = 3;
+    UiNode *nm = ui_label(ui, txt, preset >= 0 ? u->preset : "Your Own Shot");
+    nm->font = UI_FONT_BOLD;
+    nm->h = 20;
+    nm->clip = true;
+    UiNode *hint = ui_label(ui, txt, "");
+    if (u->changed && preset >= 0) ui_set_text(hint, "Changed by hand");
+    else ui_set_text(hint, "Click for %d film shots", lx_shot_preset_count());
+    hint->font = UI_FONT_SMALL;
+    hint->fg = th->text_dim;
+    hint->h = 16;
+    hint->clip = true;
+    if (preset < 0) return;
+    if (u->subject[0]) snprintf(CS.subject_slot, sizeof CS.subject_slot, "name:%s", u->subject); else CS.subject_slot[0] = 0;
+    if (u->partner[0]) snprintf(CS.partner_slot, sizeof CS.partner_slot, "name:%s", u->partner); else CS.partner_slot[0] = 0;
+    bool two = lx_shot_preset_people(preset) == 2;
+    UiNode *r = ed_prop_row(sec, "Films"), *sl = ed_slot(r, CS.subject_slot, sizeof CS.subject_slot, "object");
+    sl->on_change = subject_changed;
+    lx_strcpy(sl->tooltip, sizeof sl->tooltip, "Who or what the shot is of. None: the spot that was in the middle of the picture");
+    UiNode *x = ui_icon_button(ui, r, UI_ICON_CLOSE, "Film what is in the middle of the picture", subject_clear);
+    x->w = x->h = 22;
+    x->disabled = !u->subject[0];
+    UiNode *r2 = ed_prop_row(sec, "With"), *s2 = ed_slot(r2, CS.partner_slot, sizeof CS.partner_slot, "object");
+    s2->on_change = partner_changed;
+    UiNode *x2 = ui_icon_button(ui, r2, UI_ICON_CLOSE, "Nobody: a spot in front of the subject", partner_clear);
+    x2->w = x2->h = 22;
+    x2->disabled = !u->partner[0];
+    if (!two) { s2->disabled = x2->disabled = true; lx_strcpy(s2->tooltip, sizeof s2->tooltip, "Only conversation shots have a second person"); }
+    UiNode *d = slide(sec, "Distance", &u->size, 0.4f, 3, setup_changed, "1 is as designed. Larger takes in more around them");
+    UiNode *tn = slide(sec, "Turn", &u->turn, -180, 180, setup_changed, "From further round the subject, in degrees");
+    tn->precision = 0;
+    UiNode *f = check(sec, "Mirror", &u->flip, setup_changed, "Left becomes right");
+    if (two) { tn->disabled = true; lx_strcpy(tn->tooltip, sizeof tn->tooltip, "Where the two people stand decides this"); }
+    if (u->changed) {
+        UiNode *all[] = {d, tn, f};
+        for (int i = 0; i < 3; i++) { all[i]->disabled = true; lx_strcpy(all[i]->tooltip, sizeof all[i]->tooltip, "You changed this shot by hand. Put the preset back to use these"); }
+        UiNode *b = ui_button(ui, sec, "Put the Preset Back", setup_back);
+        b->icon = UI_ICON_UNDO;
+        b->h = 26;
+        lx_strcpy(b->tooltip, sizeof b->tooltip, "Your own changes to this camera are lost (Undo brings them back)");
+    }
+    LX_UNUSED(h);
+}
 
 static void inspect_shot(UiNode *body, LxShot *h) {
     UiCtx *ui = ED.ui;
@@ -1628,20 +2531,30 @@ static void inspect_shot(UiNode *body, LxShot *h) {
     if (h->look_at[0]) snprintf(CS.look_slot, sizeof CS.look_slot, "name:%s", h->look_at);
     else CS.look_slot[0] = 0;
     big_name(body, UI_ICON_CAMERA, ed_color_for_icon(UI_ICON_CAMERA), CS.shot.name, sizeof CS.shot.name, write_shot);
-    UiNode *sec = ed_section(body, UI_ICON_FILM, "Shot", &g_o_shot, NULL);
+    UiNode *sec = ed_section(body, UI_ICON_TILES, "Shot Preset", &g_o_preset, NULL);
+    preset_section(sec, h);
+    LxShotKey *ck = sel_cam_key(film());
+    if (ck) {
+        CS.cam_key = *ck;
+        sec = ed_section(body, UI_ICON_KEY, "Keyframe", &g_o_item, NULL);
+        num(sec, "Time", &CS.cam_key.time, 0.02f, 0, 3600, write_cam_key, "Seconds into the shot");
+        if (CS.cam_row == LX_SHOT_ROW_LENS) num(sec, "Lens (mm)", &CS.cam_key.v.x, 0.5f, 8, 400, write_cam_key, NULL);
+        else ed_vec3_row(sec, ROW_NAME[CS.cam_row], &CS.cam_key.v.x, CS.cam_row ? 0.5f : 0.05f, write_cam_key);
+        for (int i = 0; i < FEELS; i += 4) {
+            UiNode *fr = btn_row(sec);
+            for (int k = i; k < i + 4; k++) small_btn(fr, FEEL[k], feel_btn, k, FEEL_TIP[k]);
+        }
+        UiNode *del = ui_button(ui, sec, "Delete Keyframe", del_key_btn);
+        del->icon = UI_ICON_TRASH;
+        del->h = 26;
+    }
+    sec = ed_section(body, UI_ICON_FILM, "Shot", &g_o_shot, NULL);
     num(sec, "Length", &CS.shot.length, 0.05f, 0.1f, 3600, write_shot, "Seconds. What comes after moves along with it");
-    drop(sec, "Camera", (int *)&CS.shot.move, MOVES, 3, move_changed);
-    if (h->move != LX_SHOT_STILL) drop(sec, "Easing", &CS.shot.ease, EASES, 7, write_shot);
+    drop(sec, "Camera", (int *)&CS.shot.move, MOVES, 4, move_changed);
+    if (h->move == LX_SHOT_MOVE || h->move == LX_SHOT_ORBIT) drop(sec, "Easing", &CS.shot.ease, EASES, 7, write_shot);
     if (h->move == LX_SHOT_ORBIT) num(sec, "Degrees", &CS.shot.orbit, 1, -3600, 3600, write_shot, "How far round it goes; negative goes the other way");
     slide(sec, "Handheld", &CS.shot.shake, 0, 1, write_shot, "A little life in the camera, as if somebody were holding it");
-    UiNode *q = btn_row(sec);
-    small_btn(q, "Push In", quick_btn, 0, "Move towards the picture");
-    small_btn(q, "Pull Out", quick_btn, 1, "Move back from the picture");
-    small_btn(q, "Slide", quick_btn, 2, "Move sideways");
-    q = btn_row(sec);
-    small_btn(q, "Crane Up", quick_btn, 3, "Rise");
-    small_btn(q, "Orbit", quick_btn, 4, "Go round what it looks at");
-    small_btn(q, "Zoom", quick_btn, 5, "Stand still and change the lens");
+    UiNode *q;
 
     sec = ed_section(body, UI_ICON_CAMERA, "Lens and Position", &g_o_cam, NULL);
     if (h->move == LX_SHOT_MOVE) {
@@ -1649,16 +2562,19 @@ static void inspect_shot(UiNode *body, LxShot *h) {
         small_btn(q, "Start", pose_btn, 0, "Set where the camera starts")->selected = !CS.pose_b;
         small_btn(q, "End", pose_btn, 1, "Set where the camera ends up")->selected = CS.pose_b;
     }
-    LxShotPose *p = edit_pose(&CS.shot);
-    UiNode *ln = slide(sec, "Lens (mm)", &p->lens_mm, 12, 200, write_shot, "Wide lenses take in more; long ones bring things close");
+    bool keys = h->move == LX_SHOT_KEYS;
+    if (keys) note(sec, "At the playhead. Changing a number makes a keyframe there.");
+    void (*put)(UiNode *) = keys ? write_now : write_shot;
+    LxShotPose *p = keys ? &CS.now : edit_pose(&CS.shot);
+    UiNode *ln = slide(sec, "Lens (mm)", &p->lens_mm, 12, 200, put, "Wide lenses take in more; long ones bring things close");
     ln->precision = 0;
     q = btn_row(sec);
     static const int lenses[] = {24, 35, 50, 85, 135};
-    for (int i = 0; i < 5; i++) { char b[8]; snprintf(b, sizeof b, "%d", lenses[i]); small_btn(q, b, lens_btn, lenses[i], NULL); }
+    for (int i = 0; i < 5; i++) { char b[8]; snprintf(b, sizeof b, "%d", lenses[i]); small_btn(q, b, keys ? now_lens_btn : lens_btn, lenses[i], NULL); }
     if (h->move == LX_SHOT_ORBIT) slide(sec, "Lens at End", &CS.shot.b.lens_mm, 12, 200, write_shot, NULL)->precision = 0;
-    ed_vec3_row(sec, "Position", &p->position.x, 0.05f, write_shot);
-    UiNode *rr = ed_vec3_row(sec, "Rotation", &p->euler.x, 0.5f, write_shot);
-    if (h->look_at[0]) {   /* safeguard: aimed by Look At, except for the tilt */
+    ed_vec3_row(sec, "Position", &p->position.x, 0.05f, put);
+    UiNode *rr = ed_vec3_row(sec, "Rotation", &p->euler.x, 0.5f, put);
+    if (h->look_at[0] && !h->look_free) {   /* safeguard: aimed by Look At, except for the tilt */
         UiNode *x = rr->first->next, *y = x ? x->next : NULL;
         if (x) { x->disabled = true; lx_strcpy(x->tooltip, sizeof x->tooltip, "Look At aims this shot. Z still tilts it"); }
         if (y) { y->disabled = true; lx_strcpy(y->tooltip, sizeof y->tooltip, "Look At aims this shot. Z still tilts it"); }
@@ -1676,10 +2592,12 @@ static void inspect_shot(UiNode *body, LxShot *h) {
     cl->w = cl->h = 22;
     cl->disabled = !h->look_at[0];
     UiNode *off = ed_vec3_row(sec, "Offset", &CS.shot.look_offset.x, 0.05f, write_shot);
+    CS.look_aim = !h->look_free;
+    UiNode *am = check(sec, "Aim At It", &CS.look_aim, aim_changed, "Keeps it in the middle of the picture. Off: the camera aims by its own rotation, and can still travel with it");
     UiNode *fo = check(sec, "Travel With It", &CS.shot.follow, follow_changed, "The camera keeps its distance as the object moves");
     if (!h->look_at[0]) {
         for (UiNode *x = off->first; x; x = x->next) x->disabled = true;
-        fo->disabled = true;
+        fo->disabled = am->disabled = true;
         lx_strcpy(fo->tooltip, sizeof fo->tooltip, "Choose an object to look at first");
     } else if (!lx_entity_find(ED.scene, h->look_at)) note(sec, "That object isn't in this scene any more.");
 
@@ -1811,7 +2729,14 @@ void ed_cutscene_section(UiNode *sec, LxEntity e) {
 /* fields show what dragging and flying change, as they change it */
 static void refresh_copies(LxCutscene *c) {
     if (ui_wants_keyboard(ED.ui)) return;   /* somebody is typing in one */
-    if (sel_shot(c)) { CS.shot = *sel_shot(c); }
+    if (sel_shot(c)) {
+        static bool was_changed;
+        LxShot *h = sel_shot(c);
+        CS.shot = *h;
+        if (h->move == LX_SHOT_KEYS) CS.now = CS.loose || CS.rec ? CS.work : lx_shot_pose(h, lx_clampf(CS.time - lx_cutscene_shot_start(c, CS.item), 0, h->length));
+        if (sel_cam_key(c)) CS.cam_key = *sel_cam_key(c);
+        if (h->setup.changed != was_changed) { was_changed = h->setup.changed; ED.inspector_dirty = true; }
+    }
     else if (sel_key(c)) CS.key = *sel_key(c);
     else if (sel_clip(c)) CS.clip = *sel_clip(c);
 }
@@ -1840,6 +2765,9 @@ static void b_mode(UiNode *n) {
     if (CS.sel >= SEL_TRACK && t && !shown(t)) { int i = c->shot_count ? current_shot(c) : -1; if (i >= 0) pick(SEL_SHOT, -1, i); else pick(SEL_FILM, -1, -1); }
     if (CS.mode == MODE_ANIMATE && ED.gizmo != ED_GIZMO_ROTATE) ED.gizmo = ED_GIZMO_MOVE;
 }
+static void b_auto(UiNode *n) { LX_UNUSED(n); auto_key(!CS.auto_key); }
+static void b_rec(UiNode *n) { LX_UNUSED(n); if (CS.rec) stop_playing(); else start_recording(); }
+static void b_ghost(UiNode *n) { LX_UNUSED(n); CS.ghost = !CS.ghost; }
 static void m_kind(UiNode *n) { add_track((int)n->tag); }
 static void m_shot(UiNode *n) { add_shot(n->tag ? -1 : current_shot(film()) + 1, n->tag == 1); }
 static void b_add(UiNode *n) {
@@ -1851,6 +2779,8 @@ static void b_add(UiNode *n) {
         it->disabled = !c->shot_count;
         it = mitem(p, "Shot From the Scene View", NULL, UI_ICON_VIEWPORT, m_shot);
         it->tag = 1;
+        ui_menu_separator(ED.ui, p);
+        mitem(p, "Shot From the Library...", NULL, UI_ICON_FILM, m_library_new);
         return;
     }
     static const char *names[4] = {"Move an Object...", "Character Animation...", "Sound or Music...", "Subtitles"};
@@ -1887,6 +2817,8 @@ static void find_film(void) {
         CS.axis = -1;
         CS.nav = 0;
         if (CS.drag != DRAG_SCRUB && CS.drag != DRAG_PAN) CS.drag = DRAG_NONE;
+        if (CS.rec) { CS.rec = false; stop_playing(); }
+        CS.loose = CS.nav_keys = false;
         ED.inspector_dirty = true;
     }
     if (CS.obj && !film()) { CS.obj = 0; ED.inspector_dirty = true; }
@@ -1899,6 +2831,7 @@ static void find_film(void) {
     }
     LxCutscene *c = film();
     if (!c) return;
+    if (CS.cam_item >= 0 && !sel_cam_key(c)) { CS.cam_item = -1; ED.inspector_dirty = true; }
     /* what was picked may have gone with an undo */
     if (CS.sel == SEL_SHOT && !sel_shot(c)) pick(c->shot_count ? SEL_SHOT : SEL_FILM, -1, c->shot_count - 1);
     if (CS.sel >= SEL_TRACK && !track_at(c, CS.track)) pick(SEL_FILM, -1, -1);
@@ -1938,8 +2871,19 @@ static void panel_frame(UiNode *n) {
     if (!can_edit()) stop_playing();
     if (CS.playing) {
         float before = CS.time, len = lx_cutscene_length(c);
-        CS.time += ED.dt;
-        if (CS.time >= len) {
+        if (CS.rec) {
+            record_sample(c);
+            float end = lx_cutscene_shot_start(c, CS.rec_shot) + c->shots[CS.rec_shot].length;
+            if (CS.time + ED.dt >= end) {   /* the shot is over, and so is the take */
+                CS.time = end - 0.0005f;
+                record_sample(c);
+                stop_playing();
+                len = 1e9f;
+            }
+        }
+        if (CS.playing) CS.time += ED.dt;
+        if (!CS.playing) {}
+        else if (CS.time >= len) {
             if (CS.loop) { lx_audio_film_stop(); CS.time = 0; lx_cutscene_sounds(c, 0, 0, true); }
             else { CS.time = len; stop_playing(); }
         } else lx_cutscene_sounds(c, before, CS.time, false);
@@ -1954,14 +2898,24 @@ static void panel_frame(UiNode *n) {
     CS.play_btn->icon = CS.playing ? UI_ICON_PAUSE : UI_ICON_PLAY;
     ui_set_text(CS.name_btn, "%s", CS.obj_name);
     LxCutTrack *t = track_at(c, CS.track);
-    CS.key_btn->hidden = CS.mode != MODE_ANIMATE;
-    CS.key_btn->disabled = !t || t->kind != LX_TRACK_MOVE;
+    bool shots = CS.mode == MODE_SHOTS;
+    CS.carousel->hidden = shots && CS.row_open >= 0 && any_keyed(c);   /* open curves take its place: the shots are on the timeline as well */
+    CS.key_btn->hidden = CS.mode == MODE_FINISH;
+    CS.key_btn->disabled = shots ? !c->shot_count || CS.rec : !t || t->kind != LX_TRACK_MOVE;
+    CS.auto_btn->hidden = CS.rec_btn->hidden = !shots;
+    CS.auto_btn->disabled = CS.rec_btn->disabled = !c->shot_count;
+    CS.auto_btn->selected = CS.auto_key;
+    CS.auto_btn->icon_color = CS.auto_key ? COL_REC : ui_theme(ED.ui)->text_dim;
+    CS.rec_btn->selected = CS.rec;
+    ui_set_text(CS.rec_btn, "%s", CS.rec ? "Finish" : "Record");
+    CS.rec_btn->icon = CS.rec ? UI_ICON_STOP : UI_ICON_SPHERE;
 }
 static void toggles_frame(UiNode *row) {   /* buttons that stay down */
     for (UiNode *b = row->first; b; b = b->next) {
         if (b->on_click == b_mode) b->selected = (int)b->tag == CS.mode;
         else if (b->on_click == b_loop) b->selected = CS.loop;
         else if (b->on_click == b_guides) b->selected = CS.guides;
+        else if (b->on_click == b_ghost) b->selected = CS.ghost;
         else if (b->on_click == b_film) b->selected = CS.sel == SEL_FILM;
     }
 }
@@ -1975,6 +2929,7 @@ bool ed_cutscene_keys(void) {
         if (lx_key_pressed(LX_KEY_D)) { duplicate_selected(); return true; }
         return false;   /* save, undo, play: the editor's */
     }
+    if (CS.rec && (lx_key_pressed(LX_KEY_SPACE) || lx_key_pressed(LX_KEY_ESCAPE))) { stop_playing(); return true; }
     if (CS.nav || lx_mouse_down(LX_MOUSE_RIGHT)) return true;   /* flying: W, A, S, D are the camera's */
     if (lx_key_pressed(LX_KEY_ESCAPE) && CS.cinema) CS.cinema = false;
     if (lx_key_pressed(LX_KEY_F11)) CS.cinema = !CS.cinema;
@@ -1988,6 +2943,9 @@ bool ed_cutscene_keys(void) {
     if (lx_key_pressed(LX_KEY_DOWN) && i + 1 < c->shot_count) pick_shot(i + 1, true);
     if (lx_key_pressed(LX_KEY_N) && CS.mode == MODE_SHOTS) add_shot(i + 1, false);
     if (lx_key_pressed(LX_KEY_K) && CS.mode == MODE_ANIMATE) key_track(CS.track);
+    if (lx_key_pressed(LX_KEY_K) && CS.mode == MODE_SHOTS) key_camera();
+    if (lx_key_pressed(LX_KEY_A) && CS.mode == MODE_SHOTS) auto_key(!CS.auto_key);
+    if (lx_key_pressed(LX_KEY_R) && CS.mode == MODE_SHOTS) b_rec(NULL);
     if (lx_key_pressed(LX_KEY_F)) fit_timeline();
     if (lx_key_pressed(LX_KEY_G)) CS.guides = !CS.guides;
     if (lx_key_pressed(LX_KEY_W)) ED.gizmo = ED_GIZMO_MOVE;
@@ -2091,6 +3049,7 @@ UiNode *ed_cutscene_panel(UiNode *parent) {
     sc->h = 26;
     lx_strcpy(sc->tooltip, sizeof sc->tooltip, "See the film, and its black bars, on this kind of screen");
     tbtn(tb, UI_ICON_GRID, "Framing guides (G)", b_guides, 0);
+    tbtn(tb, UI_ICON_LAYERS, "While you set a keyframe, show the one before it faintly", b_ghost, 0);
     tbtn(tb, UI_ICON_WIN_MAX, "Full-size picture (F11)", b_cinema, 0);
 
     UiNode *sp = ui_split(ui, body, UI_COL, 0.55f);
@@ -2123,7 +3082,20 @@ UiNode *ed_cutscene_panel(UiNode *parent) {
     CS.key_btn->icon = UI_ICON_KEY;
     CS.key_btn->w = 74;
     CS.key_btn->h = 26;
-    lx_strcpy(CS.key_btn->tooltip, sizeof CS.key_btn->tooltip, "Key where the picked object is now (K)");
+    lx_strcpy(CS.key_btn->tooltip, sizeof CS.key_btn->tooltip, "A keyframe here, as it is now (K)");
+    CS.auto_btn = ui_button(ui, lft, "Auto Key", b_auto);
+    CS.auto_btn->icon = UI_ICON_SPHERE;
+    CS.auto_btn->w = 98;
+    CS.auto_btn->h = 26;
+    CS.auto_btn->bg_active = UI_HEX(0x4a2422);
+    lx_strcpy(CS.auto_btn->tooltip, sizeof CS.auto_btn->tooltip, "Moving the camera in the picture makes a keyframe at the playhead by itself (A)");
+    CS.rec_btn = ui_button(ui, lft, "Record", b_rec);
+    CS.rec_btn->icon = UI_ICON_SPHERE;
+    CS.rec_btn->icon_color = COL_REC;
+    CS.rec_btn->w = 92;
+    CS.rec_btn->h = 26;
+    CS.rec_btn->bg_active = UI_HEX(0x4a2422);
+    lx_strcpy(CS.rec_btn->tooltip, sizeof CS.rec_btn->tooltip, "Fly the camera while the shot plays. What you do becomes a few smooth keyframes (R)");
     ui_spacer(ui, lft);
     tbtn(tr, UI_ICON_CHEVRON_LEFT, "Shot before (Up)", b_step, -1);
     UiNode *pl = tbtn(tr, UI_ICON_PLAY, "Play (Space)", b_play, 0);
@@ -2162,7 +3134,7 @@ UiNode *ed_cutscene_panel(UiNode *parent) {
     tl->on_draw = timeline_draw;
     tl->on_right_click = timeline_right;
     CS.timeline = tl;
-    UiNode **slots[] = {&CS.panel, &CS.view, &CS.carousel, &CS.timeline, &CS.lower, &CS.empty, &CS.body, &CS.timecode, &CS.play_btn, &CS.name_btn, &CS.add_btn, &CS.key_btn};
+    UiNode **slots[] = {&CS.panel, &CS.view, &CS.carousel, &CS.timeline, &CS.lower, &CS.empty, &CS.body, &CS.timecode, &CS.play_btn, &CS.name_btn, &CS.add_btn, &CS.key_btn, &CS.auto_btn, &CS.rec_btn};
     static bool tracked;
     if (!tracked) { tracked = true; for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) ui_track(slots[i]); }
     CS.was_open = false;
@@ -2177,6 +3149,8 @@ void ed_cutscene_forget(void) {   /* the UI is being rebuilt, or the project clo
     CS.track = CS.item = -1;
     CS.drag = DRAG_NONE;
     CS.nav = 0;
+    CS.loose = CS.nav_keys = false;
+    CS.cam_item = -1;
     CS.axis = -1;
     CS.cinema = CS.was_open = false;
 }
@@ -2187,6 +3161,14 @@ void ed_cutscene_shutdown(void) {
     }
     if (CS.rt) lx_render_target_destroy(CS.rt);
     CS.rt = NULL;
+    if (CS.ghost_rt) lx_render_target_destroy(CS.ghost_rt);
+    CS.ghost_rt = NULL;
+    CS.ghost_sig = 0;
+    lx_free(CS.rec_t);
+    lx_free(CS.rec_p);
+    CS.rec_t = NULL;
+    CS.rec_p = NULL;
+    CS.rec_n = CS.rec_cap = 0;
 }
 
 /* screenshots and the smoke test */
@@ -2200,7 +3182,24 @@ void ed_cutscene_test(const char *what, float v) {
     else if (!strcmp(what, "delete")) delete_selected();
     else if (!strcmp(what, "duplicate")) duplicate_selected();
     else if (!strcmp(what, "play")) toggle_play();
-    else if (!strcmp(what, "quick")) quick_move((int)v);
+    else if (!strcmp(what, "preset")) chose_preset((int)v, true);
+    else if (!strcmp(what, "library")) b_library(NULL);
+    else if (!strcmp(what, "auto")) auto_key(v > 0);
+    else if (!strcmp(what, "camera key")) key_camera();
+    else if (!strcmp(what, "record")) b_rec(NULL);
+    else if (!strcmp(what, "push") && c && c->shot_count) {   /* the camera flown forward by v metres */
+        int i = current_shot(c);
+        pick(SEL_SHOT, -1, i);
+        lx_shot_to_keys(ED.scene, &c->shots[i]);
+        if (!CS.loose && !CS.rec) CS.work = lx_shot_pose(&c->shots[i], into_shot(c, i));
+        CS.work.position = lx_madd3(CS.work.position, lx_quat_rotate(lx_quat_euler_deg(CS.work.euler), lx_v3(0, 0, 1)), v);
+        CS.work.euler.y += v * 4;
+        if (!CS.rec) { moved_camera(c, i); if (!CS.loose) changed_now(); }
+    } else if (!strcmp(what, "curves")) { CS.show_row = true; CS.row_open = (int)v % 10; CS.values = v >= 10; }
+    else if (!strcmp(what, "pick key") && sel_shot(c)) pick_cam_key(c, CS.item, lx_maxi(CS.row_open, 0), (int)v, true);
+    else if (!strcmp(what, "feel")) feel_picked((int)v);
+    else if (!strcmp(what, "delete key")) delete_cam_key(false);
+    else if (!strcmp(what, "ghost")) CS.ghost = v > 0;
     else if (!strcmp(what, "film")) pick(SEL_FILM, -1, -1);
     else if (!strcmp(what, "key")) key_track((int)v);
     else if (!strcmp(what, "length") && c) { set_length(c, CS.item, v); changed_now(); }
